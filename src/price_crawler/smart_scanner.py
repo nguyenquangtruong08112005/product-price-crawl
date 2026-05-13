@@ -1,0 +1,200 @@
+"""Smart price scanner — finds prices by text pattern, not by CSS class.
+
+Instead of hardcoding CSS selectors for each e-commerce site, this module
+scans ALL visible elements on the page for text matching Vietnamese price
+patterns (e.g. "2,750,000 VNĐ", "3.500.000₫").  Candidates are scored
+by context (class/id hints, element depth, proximity to product markup)
+and the best one is returned.
+
+This makes the extractor site-agnostic — it works on ANY page that
+displays a price in plain text, regardless of the CSS class names used.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+
+from bs4 import BeautifulSoup, Tag
+
+logger = logging.getLogger(__name__)
+
+# Regex that matches Vietnamese price text in the wild.
+# Captures formatted numbers like "2,750,000", "3.500.000", "2.990.000₫"
+_VND_PRICE_RE = re.compile(
+    r"""
+    (\d{1,3}(?:[.,]\d{3}){1,4})   # formatted number: 2,750,000 or 3.500.000
+    \s*(?:₫|đ|VNĐ|VND|vnđ|vnd)?   # optional currency suffix
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# Words in class/id/attr that strongly suggest a price element.
+_PRICE_HINTS = frozenset({
+    "price", "gia", "giá", "money", "amount", "cost",
+    "sale", "special", "final", "current", "new",
+    "product-price", "box-price", "pro-price",
+})
+
+# Words in class/id that suggest it's NOT a product sale price.
+_NEGATIVE_HINTS = frozenset({
+    "old", "original", "compare", "was", "regular", "list",
+    "shipping", "fee", "total", "cart", "sum",
+    "header", "footer", "nav", "menu", "sidebar", "banner",
+    "comment", "review", "rating", "count", "qty",
+    "phone", "tel", "hotline", "fax",
+})
+
+
+@dataclass
+class _Candidate:
+    """A price candidate found on the page."""
+    text: str          # raw text e.g. "2,750,000 VNĐ"
+    value: int         # parsed numeric value e.g. 2750000
+    score: float       # higher = more likely the real price
+    source: str        # debug info: where it was found
+
+
+def _get_element_attrs(tag: Tag) -> str:
+    """Concatenate class + id of an element and its parents for hint matching."""
+    parts: list[str] = []
+    current: Tag | None = tag
+    depth = 0
+    while current and current.name and depth < 5:
+        cls = current.get("class", [])
+        if isinstance(cls, list):
+            parts.extend(cls)
+        elif cls:
+            parts.append(str(cls))
+        tag_id = current.get("id", "")
+        if tag_id:
+            parts.append(str(tag_id))
+        current = current.parent if hasattr(current, "parent") else None
+        depth += 1
+    return " ".join(parts).lower()
+
+
+def _score_candidate(tag: Tag, value: int) -> float:
+    """Score a candidate element — higher is better."""
+    score = 0.0
+    attrs = _get_element_attrs(tag)
+
+    # Positive hints in class/id
+    for hint in _PRICE_HINTS:
+        if hint in attrs:
+            score += 10.0
+            break
+
+    # Negative hints — likely NOT the product price
+    for neg in _NEGATIVE_HINTS:
+        if neg in attrs:
+            score -= 15.0
+            break
+
+    # "special" or "sale" in class → likely the current/discounted price
+    if any(w in attrs for w in ("special", "sale", "new", "final", "current")):
+        score += 5.0
+
+    # "old" or "original" → the crossed-out price, penalize
+    if any(w in attrs for w in ("old", "original", "compare", "was", "regular", "list")):
+        score -= 20.0
+
+    # Penalize very small or very large values (likely not product prices)
+    if value < 10_000:
+        score -= 10.0
+    elif value > 200_000_000:
+        score -= 5.0
+
+    # Prefer values in the typical product price range (100k - 50M VND)
+    if 100_000 <= value <= 50_000_000:
+        score += 3.0
+
+    # Prefer elements that are closer to body (shallow depth)
+    depth = 0
+    p = tag.parent
+    while p and p.name:
+        depth += 1
+        p = p.parent
+    if depth < 15:
+        score += 1.0
+
+    # Elements inside <main> or product-area get a bonus
+    if any(w in attrs for w in ("product", "detail", "main", "content")):
+        score += 3.0
+
+    # Has currency suffix in text → strong signal
+    text = tag.get_text(strip=True)
+    if any(c in text for c in ("₫", "đ", "VNĐ", "VND")):
+        score += 8.0
+
+    return score
+
+
+def _parse_raw_price(raw: str) -> int | None:
+    """Parse a raw formatted price string to int, or None if invalid."""
+    digits = re.sub(r"[^\d]", "", raw)
+    if not digits or len(digits) < 4:
+        return None
+    # Filter phone numbers (10-11 digits starting with 0)
+    if len(digits) in (10, 11) and digits.startswith("0"):
+        return None
+    value = int(digits)
+    if value < 1_000 or value > 500_000_000:
+        return None
+    return value
+
+
+def smart_scan_price(soup: BeautifulSoup) -> str | None:
+    """Scan all elements for VND price text and return the best candidate.
+
+    Returns the price as a digit string (e.g. "2750000"), or None.
+    """
+    candidates: list[_Candidate] = []
+
+    # Scan all text-bearing elements
+    for tag in soup.find_all(
+        ["span", "p", "div", "strong", "b", "em", "ins", "del",
+         "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small"],
+    ):
+        # Get direct text (not children's text) to avoid duplication
+        text = tag.string or tag.get_text(strip=True)
+        if not text or len(text) > 200:  # Skip huge text blocks
+            continue
+
+        # Find all price-like patterns in this element's text
+        for match in _VND_PRICE_RE.finditer(text):
+            raw = match.group(1)
+            value = _parse_raw_price(raw)
+            if value is None:
+                continue
+
+            score = _score_candidate(tag, value)
+            source_attrs = _get_element_attrs(tag)[:80]
+            candidates.append(_Candidate(
+                text=text[:100],
+                value=value,
+                score=score,
+                source=f"<{tag.name}> attrs=[{source_attrs}]",
+            ))
+
+    if not candidates:
+        return None
+
+    # Sort by score (desc), then by value (asc = prefer lower/sale price)
+    candidates.sort(key=lambda c: (-c.score, c.value))
+
+    best = candidates[0]
+    logger.info(
+        "Smart scan: picked %s (score=%.1f, source=%s) from %d candidates",
+        best.value, best.score, best.source, len(candidates),
+    )
+
+    # Log top 3 for debugging
+    for i, c in enumerate(candidates[:3]):
+        logger.debug(
+            "  Candidate #%d: value=%d score=%.1f text='%s' source=%s",
+            i, c.value, c.score, c.text, c.source,
+        )
+
+    return str(best.value)
