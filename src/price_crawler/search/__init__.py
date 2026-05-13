@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from price_crawler.search.base import ProviderChain, QuotaExhaustedError, SearchProvider
+from price_crawler.search.cloak_google import CloakGoogleProvider
 from price_crawler.search.duckduckgo import DuckDuckGoProvider
 from price_crawler.search.google_cse import GoogleCSEProvider
 from price_crawler.search.tavily_provider import TavilyProvider
 
 __all__ = [
+    "CloakGoogleProvider",
     "DuckDuckGoProvider",
     "GoogleCSEProvider",
     "ProviderChain",
@@ -27,7 +29,10 @@ def build_provider_chain(
     """Build a provider chain ordered by quality, all 100% free."""
     providers: list[SearchProvider] = []
 
-    # ① Google CSE — best quality for VN, 100/day free
+    # ⓪ CloakBrowser Google — unlimited, no API key, stealth browser
+    providers.append(CloakGoogleProvider())
+
+    # ① Google CSE — best structured results, 100/day free
     providers.append(GoogleCSEProvider(api_key=google_api_key, cse_cx=google_cse_cx))
 
     # ② Tavily — 1000/month/key free, multi-key rotation
@@ -39,3 +44,4 @@ def build_provider_chain(
     providers.append(DuckDuckGoProvider())
 
     return ProviderChain(providers)
+
