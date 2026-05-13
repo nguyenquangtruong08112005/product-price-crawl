@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 
 from price_crawler.browser_manager import BrowserManager
+from price_crawler.cloak_extractor import CloakExtractor
 from price_crawler.config import AppConfig
 from price_crawler.excel_writer import ExcelWriter
 from price_crawler.http_extractor import extract_price_http
@@ -54,6 +55,7 @@ async def run_crawl_job(
         tavily_api_keys=config.tavily_api_keys,
     )
     site_search = SiteSearchProvider()
+    cloak = CloakExtractor()
 
     logger.info(
         "Crawl job started. keywords=%d domains=%d providers=%s output=%s",
@@ -87,6 +89,7 @@ async def run_crawl_job(
                 chain=chain,
                 site_search=site_search,
                 browser=browser,
+                cloak=cloak,
                 progress=progress,
             )
             writer.append_keyword_result(index, keyword_result)
@@ -94,6 +97,7 @@ async def run_crawl_job(
             logger.info("Finished keyword: %s results=%s", keyword, keyword_result.results)
             _emit(progress, f"Wrote Excel row for: {keyword}")
 
+    await cloak.close()
     return results
 
 
@@ -104,19 +108,22 @@ async def _crawl_keyword(
     chain: ProviderChain,
     site_search: SiteSearchProvider,
     browser: BrowserManager,
+    cloak: CloakExtractor,
     progress: ProgressCallback | None,
 ) -> KeywordResult:
     if domains:
         logger.info("Domain mode. keyword=%s domains=%s", keyword, domains[:5])
         tasks = [
-            _crawl_domain_result(keyword, domain, chain, site_search, browser, progress)
+            _crawl_domain_result(
+                keyword, domain, chain, site_search, browser, cloak, progress,
+            )
             for domain in domains[:5]
         ]
     else:
         logger.info("Open search mode. keyword=%s", keyword)
         urls = await _search_urls(keyword, None, 5, chain, site_search, progress)
         logger.info("Open search URLs. keyword=%s urls=%s", keyword, urls[:5])
-        tasks = [_crawl_url(url, browser) for url in urls[:5]]
+        tasks = [_crawl_url(url, browser, cloak) for url in urls[:5]]
 
     results = await asyncio.gather(*tasks) if tasks else []
     return KeywordResult(keyword=keyword, results=_pad_results(results))
@@ -128,13 +135,14 @@ async def _crawl_domain_result(
     chain: ProviderChain,
     site_search: SiteSearchProvider,
     browser: BrowserManager,
+    cloak: CloakExtractor,
     progress: ProgressCallback | None,
 ) -> CrawlResult:
     urls = await _search_urls(keyword, domain, 1, chain, site_search, progress)
     logger.info("Domain search result. keyword=%s domain=%s urls=%s", keyword, domain, urls)
     if not urls:
         return CrawlResult(url="N/A", price="N/A")
-    return await _crawl_url(urls[0], browser)
+    return await _crawl_url(urls[0], browser, cloak)
 
 
 async def _search_urls(
@@ -161,7 +169,11 @@ async def _search_urls(
     )
 
 
-async def _crawl_url(url: str, browser: BrowserManager) -> CrawlResult:
+async def _crawl_url(
+    url: str,
+    browser: BrowserManager,
+    cloak: CloakExtractor,
+) -> CrawlResult:
     try:
         # ① HTTP first — fast, no bot detection
         logger.info("Extracting price (HTTP). url=%s", url)
@@ -170,19 +182,35 @@ async def _crawl_url(url: str, browser: BrowserManager) -> CrawlResult:
             logger.info("HTTP price OK. url=%s price=%s", url, price)
             return CrawlResult(url=url, price=price, status=STATUS_OK)
 
-        # ② Browser fallback — only if HTTP found nothing
-        logger.info("HTTP no result, trying browser. url=%s", url)
+        # ② CloakBrowser — stealth browser, bypasses most anti-bot
+        if cloak.available:
+            logger.info("HTTP failed, trying CloakBrowser. url=%s", url)
+            price = await cloak.extract_price(url)
+            if price:
+                logger.info("Cloak price OK. url=%s price=%s", url, price)
+                return CrawlResult(url=url, price=price, status=STATUS_OK)
+
+        # ③ Playwright fallback — last resort
+        logger.info("Cloak failed, trying Playwright. url=%s", url)
 
         async def extract_task(page):
             return await extract_price(page, url)
 
-        price = await browser.with_page(extract_task, trace_name=_trace_name("extract", url))
-        status = STATUS_BLOCKED if price in ("Bị chặn", "Bá»‹ cháº·n") else STATUS_OK
-        logger.info("Browser price. url=%s price=%s status=%s", url, price, status)
+        price = await browser.with_page(
+            extract_task, trace_name=_trace_name("extract", url),
+        )
+        blocked = price in ("Bị chặn",)
+        status = STATUS_BLOCKED if blocked else STATUS_OK
+        logger.info(
+            "Browser price. url=%s price=%s status=%s",
+            url, price, status,
+        )
         return CrawlResult(url=url, price=price, status=status)
     except Exception as exc:
         logger.exception("Price extraction failed. url=%s", url)
-        return CrawlResult(url=url, price="Lỗi", status=STATUS_ERROR, error=str(exc))
+        return CrawlResult(
+            url=url, price="Lỗi", status=STATUS_ERROR, error=str(exc),
+        )
 
 
 def _pad_results(results: list[CrawlResult]) -> list[CrawlResult]:

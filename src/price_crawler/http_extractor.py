@@ -1,7 +1,7 @@
 """HTTP-based price extraction — no browser, much harder to block.
 
-Uses httpx to fetch raw HTML and BeautifulSoup to parse structured
-price data (JSON-LD, microdata/meta tags, text fallback).
+Uses httpx to fetch raw HTML, then passes it through the unified
+extraction pipeline (extruct → trafilatura → smart scan).
 This is tried *before* the browser-based extractor because plain HTTP
 requests are far less likely to trigger anti-bot systems.
 """
@@ -11,14 +11,9 @@ from __future__ import annotations
 import logging
 
 import httpx
-from bs4 import BeautifulSoup
 
 from price_crawler.debug_dump import dump_html
-from price_crawler.price_extractor import (
-    clean_price_value,
-    extract_price_from_json_ld,
-)
-from price_crawler.smart_scanner import smart_scan_price
+from price_crawler.extract_pipeline import extract_price_from_html
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +39,14 @@ _BROWSER_HEADERS = {
     "Cache-Control": "max-age=0",
 }
 
-# Patterns that indicate the response is a bot-challenge page,
-# NOT the real product page.
+# Patterns that indicate the response is a bot-challenge page.
 _CHALLENGE_PATTERNS = (
-    "just a moment",               # Cloudflare interstitial title
+    "just a moment",
     "cf-browser-verification",
     "cf_chl_opt",
     "challenges.cloudflare.com",
     "managed challenge",
-    "ray id",                       # Cloudflare error pages
+    "ray id",
     "please verify you are a human",
     "captcha",
     "unusual traffic",
@@ -63,22 +57,18 @@ _CHALLENGE_PATTERNS = (
 
 
 def _is_challenge_page(html: str) -> bool:
-    """Return True only for actual bot-challenge pages (not CDN mentions)."""
-    lower = html[:5000].lower()  # Only check the head of the page
-    # Cloudflare challenge pages have a very specific <title>
+    """Return True only for actual bot-challenge pages."""
+    lower = html[:5000].lower()
     if "<title>just a moment" in lower:
         return True
     if "cf_chl_opt" in lower or "cf-browser-verification" in lower:
         return True
-    # Generic checks
     hits = sum(1 for p in _CHALLENGE_PATTERNS if p in lower)
-    return hits >= 2  # Need at least 2 matches to be confident
-
-
+    return hits >= 2
 
 
 async def extract_price_http(url: str) -> str | None:
-    """Try to extract a price using plain HTTP + BeautifulSoup.
+    """Try to extract a price using plain HTTP + extraction pipeline.
 
     Returns the price string on success, or ``None`` if extraction
     failed (caller should try the browser fallback).
@@ -101,36 +91,10 @@ async def extract_price_http(url: str) -> str | None:
             dump_html(url, html, reason="blocked")
             return None
 
-        soup = BeautifulSoup(html, "lxml")
-
-        # ① JSON-LD
-        ld_scripts = [tag.string for tag in soup.select('script[type="application/ld+json"]')
-                      if tag.string]
-        price = extract_price_from_json_ld(ld_scripts)
+        # Unified extraction pipeline: extruct → trafilatura → smart scan
+        price = extract_price_from_html(html, url=url)
         if price:
-            logger.info("HTTP JSON-LD price=%s url=%s", price, url)
-            return price
-
-        # ② Microdata / meta tags
-        for selector, attr in [
-            ('[itemprop="price"]', "content"),
-            ('[property="product:price:amount"]', "content"),
-            ('meta[itemprop="price"]', "content"),
-            ('meta[property="product:price:amount"]', "content"),
-        ]:
-            tag = soup.select_one(selector)
-            if tag:
-                raw = tag.get(attr) or tag.get_text(strip=True)
-                price = clean_price_value(raw)
-                if price:
-                    logger.info("HTTP microdata price=%s url=%s", price, url)
-                    return price
-
-        # ③ Smart scan — find prices by text pattern, not CSS class
-        #    This replaces hardcoded CSS selectors and works on ANY site.
-        price = smart_scan_price(soup)
-        if price:
-            logger.info("HTTP smart-scan price=%s url=%s", price, url)
+            logger.info("HTTP price=%s url=%s", price, url)
             return price
 
         logger.info("HTTP extraction found no price for %s", url)

@@ -7,7 +7,6 @@ from typing import Any
 
 from price_crawler.debug_dump import dump_html
 from price_crawler.google_search import BLOCKED_PATTERNS
-from price_crawler.smart_scanner import smart_scan_price
 
 logger = logging.getLogger(__name__)
 
@@ -186,37 +185,14 @@ async def extract_price(page, url: str) -> str:
             dump_html(url, html, reason="blocked")
             return "Bị chặn"
 
-        script_texts = await page.locator('script[type="application/ld+json"]').all_text_contents()
-        price = extract_price_from_json_ld(script_texts)
+        # Use unified extraction pipeline on rendered HTML
+        from price_crawler.extract_pipeline import extract_price_from_html
+        price = extract_price_from_html(html, url=url)
         if price:
-            logger.info("Price found via JSON-LD. url=%s price=%s", url, price)
+            logger.info("Price found via pipeline. url=%s price=%s", url, price)
             return price
 
-        # ② Microdata meta tags (quick check)
-        for selector in (
-            '[itemprop="price"]',
-            '[property="product:price:amount"]',
-            'meta[itemprop="price"]',
-            'meta[property="product:price:amount"]',
-        ):
-            locator = page.locator(selector).first
-            if await locator.count():
-                content = await locator.get_attribute("content")
-                text = content or await locator.inner_text(timeout=5_000)
-                price = clean_price_value(text)
-                if price:
-                    logger.info("Price found via microdata. url=%s price=%s", url, price)
-                    return price
-
-        # ③ Smart scan — parse rendered HTML for price text patterns
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html, "lxml")
-        price = smart_scan_price(soup)
-        if price:
-            logger.info("Price found via smart-scan. url=%s price=%s", url, price)
-            return price
-
-        # ④ Last resort text fallback
+        # Last resort: text fallback on body text
         body_text = await page.locator("body").inner_text(timeout=10_000)
         price = extract_price_from_text(body_text)
         if price in ("N/A", "Liên hệ"):
