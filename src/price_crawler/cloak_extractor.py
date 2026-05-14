@@ -53,6 +53,19 @@ class CloakExtractor:
         async with self._lock:
             return await self._do_extract(url)
 
+    async def fetch_html(self, url: str) -> str | None:
+        """Fetch URL with stealth browser and return rendered HTML.
+
+        Unlike ``extract_price``, this does NOT run the extraction
+        pipeline — it simply returns the raw rendered HTML for external
+        processing (e.g. listing page parsing).
+        """
+        if not self._available:
+            return None
+
+        async with self._lock:
+            return await self._do_fetch(url)
+
     async def _ensure_browser(self) -> None:
         """Launch or recycle browser."""
         if self._browser and self._page_count < _MAX_PAGES_PER_BROWSER:
@@ -141,6 +154,42 @@ class CloakExtractor:
 
         except Exception:
             logger.exception("CloakExtractor: failed for %s", url)
+            return None
+        finally:
+            try:
+                await page.close()
+            except Exception:
+                pass
+
+    async def _do_fetch(self, url: str) -> str | None:
+        """Fetch a single URL and return rendered HTML content."""
+        await self._ensure_browser()
+        assert self._context is not None
+
+        page = await self._context.new_page()
+        try:
+            logger.info("CloakExtractor: fetching HTML %s", url)
+            await page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=25_000,
+            )
+            # Wait for SPA search results to render
+            await page.wait_for_timeout(2000)
+
+            html = await page.content()
+            self._page_count += 1
+
+            # Check for challenge page
+            lower = html[:3000].lower()
+            if "just a moment" in lower or "cf_chl_opt" in lower:
+                logger.info("CloakExtractor: blocked at %s", url)
+                return None
+
+            return html
+
+        except Exception:
+            logger.exception("CloakExtractor: fetch failed for %s", url)
             return None
         finally:
             try:
