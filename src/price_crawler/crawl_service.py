@@ -153,20 +153,35 @@ async def _search_urls(
     site_search: SiteSearchProvider,
     progress: ProgressCallback | None,
 ) -> list[str]:
-    # When a domain is provided, try direct site search first (0 quota cost)
-    if domain:
-        direct_urls = await site_search.search(keyword, domain=domain, limit=limit)
-        if direct_urls:
-            _emit(progress, f"[Direct] {domain} → vào thẳng trang tìm kiếm")
-            return direct_urls
+    # --- Domain-specific search ---
+    # Priority: Google "keyword site:domain" via the provider chain.
+    # This returns DIRECT product-page URLs (not listing pages).
+    # The chain (CloakGoogle → CSE → Tavily → DDG) already appends
+    # "site:{domain}" when domain is set.
+    #
+    # SiteSearchProvider (direct route) is NOT used by default because:
+    # 1. It returns LISTING pages that need further parsing
+    # 2. It guesses routes for unknown domains
+    # Google site:domain returns direct product URLs → much better.
 
-    # Fall through to the provider chain
-    return await chain.search(
+    urls = await chain.search(
         keyword,
         domain=domain,
         limit=limit,
         on_status=progress,
     )
+    if urls:
+        return urls
+
+    # If the chain found nothing and we have a domain with a verified
+    # direct search route, try that as a last resort.
+    if domain:
+        direct_urls = await site_search.search(keyword, domain=domain, limit=limit)
+        if direct_urls:
+            _emit(progress, f"[Direct] {domain} → thử trang tìm kiếm nội bộ")
+            return direct_urls
+
+    return []
 
 
 async def _crawl_url(

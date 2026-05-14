@@ -1,4 +1,12 @@
-"""Direct site search — build search URLs for known Vietnamese e-commerce sites."""
+"""Direct site search — uses cached/verified search routes only.
+
+If a domain has a verified search route (from route_cache.json),
+build the search URL.  Otherwise, returns [] so the caller falls
+through to Google ``site:domain`` via the provider chain.
+
+**No more guessing routes** — the generic ``/search?q=`` fallback
+has been removed.
+"""
 
 from __future__ import annotations
 
@@ -7,36 +15,44 @@ from urllib.parse import quote_plus
 
 from price_crawler.input_parser import normalize_domain
 from price_crawler.search.base import SearchProvider
+from price_crawler.search.route_cache import RouteCache
 
 logger = logging.getLogger(__name__)
 
-# Known search-page URL templates for popular VN e-commerce sites.
-# {q} is replaced with the URL-encoded keyword.
-_PATTERNS: dict[str, str] = {
+# Built-in known search patterns for popular VN e-commerce sites.
+# These are pre-verified and seeded into the cache on first run.
+_BUILTIN_PATTERNS: dict[str, str] = {
     "phongvu.vn": "https://phongvu.vn/tim-kiem?q={q}",
     "cellphones.com.vn": "https://cellphones.com.vn/catalogsearch/result/?q={q}",
-    "tiki.vn": "https://tiki.vn/search?q={q}",
     "nguyenkim.com": "https://www.nguyenkim.com/tim-kiem?key={q}",
     "hanoicomputer.vn": "https://www.hanoicomputer.vn/tim-kiem?q={q}",
     "gearvn.com": "https://gearvn.com/search?q={q}",
     "anphatpc.com.vn": "https://www.anphatpc.com.vn/tim-kiem.html?q={q}",
     "memoryzone.com.vn": "https://memoryzone.com.vn/search?q={q}",
     "phucanh.vn": "https://www.phucanh.vn/search?q={q}",
-    "mai-nguyen.com": "https://www.mai-nguyen.com/catalogsearch/result/?q={q}",
 }
-
-# Generic fallback pattern if the domain is not in the known list.
-_GENERIC_PATTERN = "https://{domain}/search?q={q}"
 
 
 class SiteSearchProvider(SearchProvider):
     """Return a direct search-result URL on a given domain.
 
-    This provider only works when a *domain* is supplied.  It builds a
-    direct URL into the site's own search page — **no search API quota
-    is consumed**.  The URL is then visited by the browser in the normal
-    price-extraction flow.
+    Only works when (a) a *domain* is supplied AND (b) we have a
+    verified search route for that domain — either from the built-in
+    list or from ``route_cache.json``.
+
+    If no route is known, returns ``[]`` so the caller falls through
+    to Google ``site:domain`` via the provider chain.
     """
+
+    def __init__(self, cache: RouteCache | None = None) -> None:
+        self._cache = cache or RouteCache()
+        self._seed_builtins()
+
+    def _seed_builtins(self) -> None:
+        """Seed built-in patterns into the cache if not already there."""
+        for domain, pattern in _BUILTIN_PATTERNS.items():
+            if not self._cache.has(domain):
+                self._cache.put(domain, search_route=pattern)
 
     @property
     def name(self) -> str:
@@ -60,18 +76,22 @@ class SiteSearchProvider(SearchProvider):
         except ValueError:
             return []
 
+        # Look up verified route from cache
+        entry = self._cache.get(norm)
+        if not entry or not entry.search_route:
+            logger.info(
+                "SiteSearch: no verified route for %s → skip to Google site:domain",
+                norm,
+            )
+            return []
+
         encoded_keyword = quote_plus(keyword)
-
-        pattern = _PATTERNS.get(norm)
-        if pattern:
-            url = pattern.replace("{q}", encoded_keyword)
-        else:
-            url = _GENERIC_PATTERN.replace("{domain}", norm).replace("{q}", encoded_keyword)
-
-        logger.info("Direct site search → %s", url)
+        url = entry.search_route.replace("{q}", encoded_keyword)
+        logger.info("SiteSearch: cached route → %s", url)
         return [url]
 
 
-def known_domains() -> list[str]:
-    """Return the list of domains with known search-page patterns."""
-    return sorted(_PATTERNS.keys())
+def known_domains(cache: RouteCache | None = None) -> list[str]:
+    """Return the list of domains with known/cached search routes."""
+    c = cache or RouteCache()
+    return sorted(c.all_domains())
