@@ -4,53 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from urllib.parse import urlparse
 
 import httpx
 
 from price_crawler.search.base import QuotaExhaustedError, SearchProvider
+from price_crawler.search.domain_filter import is_product_url as _is_product_url
 
 logger = logging.getLogger(__name__)
 
 TAVILY_API_URL = "https://api.tavily.com/search"
 _QUOTA_STATUS_CODES = frozenset({401, 403, 429})
-
-# Domains that are blogs/forums/media — not e-commerce product pages.
-_EXCLUDED_DOMAINS = frozenset({
-    "tinhte.vn",
-    "vnreview.vn",
-    "genk.vn",
-    "fptshop.com.vn",   # often returns blog articles, not products
-    "youtube.com",
-    "reddit.com",
-    "facebook.com",
-    "twitter.com",
-    "x.com",
-    "wikipedia.org",
-    "quora.com",
-    "24h.com.vn",
-    "vnexpress.net",
-    "dantri.com.vn",
-    "kenh14.vn",
-    "voz.vn",
-})
-
-
-def _is_product_url(url: str) -> bool:
-    """Filter out blog/review/social URLs — keep only likely product pages."""
-    try:
-        host = urlparse(url).hostname or ""
-    except Exception:
-        return False
-    host = host.lower().removeprefix("www.")
-    if host in _EXCLUDED_DOMAINS:
-        return False
-    # Shopee product URLs must contain "/product/" or item pattern "i.xxx.yyy"
-    if "shopee.vn" in host:
-        path = urlparse(url).path
-        if ".i." not in url and "/product/" not in path:
-            return False
-    return True
 
 
 class TavilyProvider(SearchProvider):
@@ -129,7 +92,7 @@ class TavilyProvider(SearchProvider):
             # Search in both Vietnamese and English for broader coverage
             body: dict = {
                 "api_key": key,
-                "query": f'"{keyword}" mua giá bán price buy',
+                "query": f'"{keyword}" giá mua bán',
                 "search_depth": "basic",
                 "max_results": min(limit + 5, 15),  # over-fetch to compensate for filtering
             }

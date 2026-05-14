@@ -27,12 +27,18 @@ EXCLUDED_DOMAINS = frozenset({
     "bhphotovideo.com",
     "target.com",
     "wish.com",
+    "flipkart.com",
+    "tokopedia.com",
+    "rakuten.com",
+    # --- SPA e-commerce (prices don't render via httpx) ---
+    "shopee.vn",
+    "lazada.vn",
+    "tiki.vn",
     # --- Price comparison / aggregator (not direct sellers) ---
     "websosanh.vn",
     "vatgia.com",
     "sosanhgia.com",
     "meta.vn",
-    "shopee.vn",         # SPA, prices don't render via httpx
     # --- Blogs / forums / news / social ---
     "tinhte.vn",
     "vnreview.vn",
@@ -51,6 +57,8 @@ EXCLUDED_DOMAINS = frozenset({
     "pinterest.com",
     "instagram.com",
     "linkedin.com",
+    "medium.com",
+    "zalo.me",
 })
 
 
