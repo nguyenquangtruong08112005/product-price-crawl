@@ -174,8 +174,11 @@ class CloakExtractor:
                 wait_until="domcontentloaded",
                 timeout=25_000,
             )
-            # Wait for SPA search results to render
+            # Wait for SPA search results to render (React/Vue/Angular)
             await page.wait_for_timeout(2000)
+            # Scroll down to trigger lazy-loaded product cards
+            await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+            await page.wait_for_timeout(1500)
 
             html = await page.content()
             self._page_count += 1

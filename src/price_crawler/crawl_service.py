@@ -193,15 +193,22 @@ async def _crawl_domain_result(
     # ---- Step 5: Fall back to Google site:domain ----
     _emit(progress, f"[{domain}] Site search thất bại → thử Google")
     google_urls = await chain.search(
-        keyword, domain=domain, limit=3, on_status=progress,
+        keyword, domain=domain, limit=5, on_status=progress,
     )
     logger.info(
         "Google fallback. keyword=%s domain=%s urls=%s",
         keyword, domain, google_urls,
     )
     if google_urls:
-        best = _pick_best_product_url(keyword, google_urls)
-        return await _crawl_url(best, browser, cloak)
+        # Filter out junk URLs (blogs, categories, listing pages, wrong products)
+        clean_urls = _filter_google_urls(keyword, google_urls)
+        if clean_urls:
+            best = _pick_best_product_url(keyword, clean_urls)
+            return await _crawl_url(best, browser, cloak)
+        logger.warning(
+            "All Google URLs filtered out. keyword=%s domain=%s",
+            keyword, domain,
+        )
 
     return CrawlResult(url="N/A", price="N/A")
 
@@ -235,6 +242,53 @@ def _pick_best_product_url(keyword: str, urls: list[str]) -> str:
 
     return best_url
 
+
+# Paths that indicate non-product pages (used to filter Google results)
+_JUNK_PATH_PATTERNS = re.compile(
+    r"/(blog|cong-nghe|tin-tuc|news|review|danh-gia|tu-van|huong-dan"
+    r"|c/|category|danh-muc|tag/"
+    r"|tim-kiem|search|may-in\?page="
+    r"|gioi-thieu|about|lien-he|contact"
+    r"|chinh-sach|policy|dieu-khoan"
+    r"|faq|ho-tro|support|tuyen-dung|recruitment)",
+    re.IGNORECASE,
+)
+
+
+def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
+    """Filter out junk URLs from Google results.
+
+    Rejects:
+    - Blog/review/news/category pages
+    - Listing pages with ?page=
+    - URLs where the keyword is not in the path (wrong product)
+    """
+    kw_lower = keyword.lower().strip()
+    filtered: list[str] = []
+
+    for url in urls:
+        try:
+            path = unquote(urlparse(url).path).lower()
+        except Exception:
+            continue
+
+        # Reject known non-product paths
+        if _JUNK_PATH_PATTERNS.search(path):
+            logger.debug("Filtered junk URL: %s", url)
+            continue
+
+        # Reject URLs where keyword is not in the path
+        if kw_lower and kw_lower not in path:
+            logger.debug("Filtered no-keyword URL: %s (keyword=%s)", url, kw_lower)
+            continue
+
+        filtered.append(url)
+
+    logger.info(
+        "Google URL filter: %d/%d passed for '%s'",
+        len(filtered), len(urls), keyword,
+    )
+    return filtered
 
 async def _search_urls(
     keyword: str,

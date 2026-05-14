@@ -14,8 +14,10 @@ logger = logging.getLogger(__name__)
 # {q} is replaced with the URL-encoded keyword.
 _PATTERNS: dict[str, str] = {
     "phongvu.vn": "https://phongvu.vn/tim-kiem?q={q}",
+    "hacom.vn": "https://hacom.vn/tim?q={q}",
+    "toannhan.com": "https://toannhan.com/shop?search={q}",
+    "dinhvangcomputer.vn": "https://www.dinhvangcomputer.vn/tim-kiem.html?q={q}",
     "cellphones.com.vn": "https://cellphones.com.vn/catalogsearch/result/?q={q}",
-    "tiki.vn": "https://tiki.vn/search?q={q}",
     "nguyenkim.com": "https://www.nguyenkim.com/tim-kiem?key={q}",
     "hanoicomputer.vn": "https://www.hanoicomputer.vn/tim-kiem?q={q}",
     "gearvn.com": "https://gearvn.com/search?q={q}",
