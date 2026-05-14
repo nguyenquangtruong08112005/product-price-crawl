@@ -55,10 +55,11 @@ def _is_bot_challenge(html: str) -> bool:
         return True
     if "cf_chl_opt" in head or "cf-browser-verification" in head:
         return True
-    # Also check the old search-block patterns
+    # Require 2+ signals to avoid false positives (a product page can
+    # mention "captcha" or "unusual traffic" in unrelated context)
     compact = re.sub(r"\s+", " ", head)
     block_hits = sum(1 for p in BLOCKED_PATTERNS if p in compact)
-    return block_hits >= 1
+    return block_hits >= 2
 
 
 def clean_price_value(value: Any) -> str | None:

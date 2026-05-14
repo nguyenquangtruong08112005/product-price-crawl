@@ -190,7 +190,7 @@ async def _crawl_url(
                 logger.info("Cloak price OK. url=%s price=%s", url, price)
                 return CrawlResult(url=url, price=price, status=STATUS_OK)
 
-        # ③ Playwright fallback — last resort
+        # ③ Playwright fallback — with retry on block
         logger.info("Cloak failed, trying Playwright. url=%s", url)
 
         async def extract_task(page):
@@ -199,6 +199,19 @@ async def _crawl_url(
         price = await browser.with_page(
             extract_task, trace_name=_trace_name("extract", url),
         )
+
+        # If blocked, retry once after a brief delay
+        if price == "Bị chặn":
+            import random
+            wait = 2 + random.random() * 2  # 2–4 seconds
+            logger.info(
+                "Blocked on first try, retrying in %.1fs. url=%s", wait, url,
+            )
+            await asyncio.sleep(wait)
+            price = await browser.with_page(
+                extract_task, trace_name=_trace_name("retry", url),
+            )
+
         blocked = price in ("Bị chặn",)
         status = STATUS_BLOCKED if blocked else STATUS_OK
         logger.info(

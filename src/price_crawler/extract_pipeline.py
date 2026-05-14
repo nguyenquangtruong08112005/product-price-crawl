@@ -26,44 +26,65 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
     """Extract a price from raw HTML using all deterministic methods.
 
     Returns a digit string (e.g. "2750000"), "Liên hệ", "Ngừng KD", or None.
+
+    Waterfall (price-first, contact-last):
+      ① extruct: JSON-LD / Microdata / OpenGraph
+      ①b DOM itemprop="price" fallback
+      ①c data-product-tracking-info (Odoo)
+      ② trafilatura → smart scan
+      ③ Full HTML smart scan
+      ④ Contact-price detection ("Liên hệ") — only if no price found
     """
-    # ⓪ Check if product is discontinued
+    # ⓪ Check if product is discontinued (strongest signal)
     if _is_discontinued(html):
         logger.info("extract_pipeline: discontinued product → url=%s", url)
         return "Ngừng KD"
 
-    # ⓪b Check if price is "Liên hệ" (contact for price)
-    if _is_contact_price(html):
-        logger.info("extract_pipeline: contact-price page → url=%s", url)
-        return "Liên hệ"
+    # Try each extraction method.  If a method finds a price candidate,
+    # validate it; only return if validation passes.  When validation
+    # rejects (returns None), fall through to the next method.
 
     # ① extruct — structured data (JSON-LD, Microdata, OpenGraph)
     price = _try_extruct(html, url=url)
     if price:
-        return _validate_price(price, html, url=url)
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
 
-    # ①b DOM itemprop="price" fallback — catches pages where extruct
-    # fails to build proper microdata (e.g. itemscope without itemtype)
+    # ①b DOM itemprop="price" fallback
     price = _try_dom_itemprop(html, url=url)
     if price:
-        return _validate_price(price, html, url=url)
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
 
     # ①c data-product-tracking-info (Odoo e-commerce)
     price = _try_tracking_data(html, url=url)
     if price:
-        return _validate_price(price, html, url=url)
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
 
     # ② trafilatura clean text → smart scan
     price = _try_trafilatura_scan(html)
     if price:
-        return _validate_price(price, html, url=url)
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
 
     # ③ Full HTML smart scan (original fallback)
     soup = BeautifulSoup(html, "lxml")
     price = smart_scan_price(soup)
     if price:
         logger.info("extract_pipeline: smart-scan (full) → %s", price)
-        return _validate_price(price, html, url=url)
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
+
+    # ④ No numeric price found — check if page says "Liên hệ"
+    if _is_contact_price(html):
+        logger.info("extract_pipeline: contact-price (fallback) → url=%s", url)
+        return "Liên hệ"
 
     return None
 
