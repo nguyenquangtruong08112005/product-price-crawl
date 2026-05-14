@@ -80,6 +80,14 @@ def _score_candidate(tag: Tag, value: int) -> float:
     score = 0.0
     attrs = _get_element_attrs(tag)
 
+    # --- Hidden elements should be heavily penalized ---
+    if _is_hidden(tag):
+        score -= 50.0
+
+    # --- Strikethrough / line-through = old price ---
+    if _is_strikethrough(tag):
+        score -= 25.0
+
     # Positive hints in class/id
     for hint in _PRICE_HINTS:
         if hint in attrs:
@@ -131,6 +139,39 @@ def _score_candidate(tag: Tag, value: int) -> float:
     return score
 
 
+def _is_hidden(tag: Tag) -> bool:
+    """Check if the element or a close ancestor is hidden."""
+    for el in (tag, tag.parent, getattr(tag.parent, "parent", None)):
+        if el is None or not hasattr(el, "attrs"):
+            continue
+        # Check style attribute for display:none or visibility:hidden
+        style = str(el.get("style", "")).lower()
+        if "display:none" in style or "display: none" in style:
+            return True
+        if "visibility:hidden" in style or "visibility: hidden" in style:
+            return True
+        # Check class names for hidden patterns
+        classes = " ".join(el.get("class", [])).lower() if el.get("class") else ""
+        if any(h in classes for h in ("hidden", "d-none", "hide", "invisible",
+                                       "non_editable_mode_hidden")):
+            return True
+    return False
+
+
+def _is_strikethrough(tag: Tag) -> bool:
+    """Check if the element has strikethrough styling (= old price)."""
+    for el in (tag, tag.parent, getattr(tag.parent, "parent", None)):
+        if el is None or not hasattr(el, "attrs"):
+            continue
+        style = str(el.get("style", "")).lower()
+        if "line-through" in style:
+            return True
+        # <del>, <s>, <strike> tags
+        if hasattr(el, "name") and el.name in ("del", "s", "strike"):
+            return True
+    return False
+
+
 def _parse_raw_price(raw: str) -> int | None:
     """Parse a raw formatted price string to int, or None if invalid."""
     digits = re.sub(r"[^\d]", "", raw)
@@ -157,9 +198,20 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
         ["span", "p", "div", "strong", "b", "em", "ins", "del",
          "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small"],
     ):
-        # Get direct text (not children's text) to avoid duplication
-        text = tag.string or tag.get_text(strip=True)
-        if not text or len(text) > 200:  # Skip huge text blocks
+        # Use tag.string for leaf nodes (no child tags) — avoids
+        # parent containers aggregating text from ALL children which
+        # would mix hidden/visible prices together.
+        if tag.string:
+            text = tag.string.strip()
+        else:
+            # For elements with children, only use direct text nodes
+            direct_texts = [
+                t.strip() for t in tag.find_all(string=True, recursive=False)
+                if t.strip()
+            ]
+            text = " ".join(direct_texts) if direct_texts else None
+
+        if not text or len(text) > 200:
             continue
 
         # Find all price-like patterns in this element's text
@@ -181,8 +233,9 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
     if not candidates:
         return None
 
-    # Sort by score (desc), then by value (asc = prefer lower/sale price)
-    candidates.sort(key=lambda c: (-c.score, c.value))
+    # Sort by score desc only — among same-score candidates, keep
+    # insertion order (first occurrence on page is usually the main price).
+    candidates.sort(key=lambda c: -c.score)
 
     best = candidates[0]
     logger.info(
@@ -198,3 +251,4 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
         )
 
     return str(best.value)
+

@@ -26,27 +26,9 @@ from urllib.parse import (
 )
 
 from price_crawler.search.base import SearchProvider
+from price_crawler.search.domain_filter import is_product_url as _is_product_url
 
 logger = logging.getLogger(__name__)
-
-# Domains that are blogs/forums/social — not product pages.
-_EXCLUDED_DOMAINS = frozenset({
-    "tinhte.vn",
-    "vnreview.vn",
-    "genk.vn",
-    "youtube.com",
-    "reddit.com",
-    "facebook.com",
-    "twitter.com",
-    "x.com",
-    "wikipedia.org",
-    "quora.com",
-    "24h.com.vn",
-    "vnexpress.net",
-    "dantri.com.vn",
-    "kenh14.vn",
-    "voz.vn",
-})
 
 # Delay range between searches (randomized to look human).
 _MIN_SEARCH_DELAY = 3.0
@@ -61,15 +43,6 @@ _CAPTCHA_COOLDOWN = 90.0
 
 # How many CAPTCHA hits before giving up entirely for this session.
 _MAX_CAPTCHA_STRIKES = 3
-
-
-def _is_product_url(url: str) -> bool:
-    """Filter out blog/review/social URLs."""
-    try:
-        host = urlparse(url).hostname or ""
-    except Exception:
-        return False
-    return host.lower().removeprefix("www.") not in _EXCLUDED_DOMAINS
 
 
 def _extract_real_url(href: str) -> str | None:

@@ -5,42 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from urllib.parse import urlparse
 
 from price_crawler.search.base import SearchProvider
+from price_crawler.search.domain_filter import is_product_url as _is_product_url
 
 logger = logging.getLogger(__name__)
 
 # Delay between consecutive DDG queries to avoid rate-limiting.
 _INTER_QUERY_DELAY = 3.5
-
-# Domains that are blogs/forums/media — not e-commerce product pages.
-_EXCLUDED_DOMAINS = frozenset({
-    "tinhte.vn",
-    "vnreview.vn",
-    "genk.vn",
-    "youtube.com",
-    "reddit.com",
-    "facebook.com",
-    "twitter.com",
-    "x.com",
-    "wikipedia.org",
-    "quora.com",
-    "24h.com.vn",
-    "vnexpress.net",
-    "dantri.com.vn",
-    "kenh14.vn",
-    "voz.vn",
-})
-
-
-def _is_product_url(url: str) -> bool:
-    """Filter out blog/review/social URLs."""
-    try:
-        host = urlparse(url).hostname or ""
-    except Exception:
-        return False
-    return host.lower().removeprefix("www.") not in _EXCLUDED_DOMAINS
 
 
 class DuckDuckGoProvider(SearchProvider):

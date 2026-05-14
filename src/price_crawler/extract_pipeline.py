@@ -25,8 +25,13 @@ logger = logging.getLogger(__name__)
 def extract_price_from_html(html: str, *, url: str = "") -> str | None:
     """Extract a price from raw HTML using all deterministic methods.
 
-    Returns a digit string (e.g. "2750000") or None.
+    Returns a digit string (e.g. "2750000"), "Ngừng KD", or None.
     """
+    # ⓪ Check if product is discontinued / out of stock
+    if _is_discontinued(html):
+        logger.info("extract_pipeline: discontinued product → url=%s", url)
+        return "Ngừng KD"
+
     # ① extruct — structured data (JSON-LD, Microdata, OpenGraph)
     price = _try_extruct(html, url=url)
     if price:
@@ -45,6 +50,57 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
         return price
 
     return None
+
+
+# ------------------------------------------------------------------
+# ⓪ Discontinued / out-of-stock detection
+# ------------------------------------------------------------------
+
+# Phrases that indicate the product is no longer sold.
+_DISCONTINUED_PHRASES = (
+    "ngừng kinh doanh",
+    "ngung kinh doanh",
+    "sản phẩm đã ngừng",
+    "san pham da ngung",
+    "đã ngừng bán",
+    "hết hàng",
+    "het hang",
+    "tạm hết hàng",
+    "out of stock",
+    "discontinued",
+    "no longer available",
+)
+
+
+def _is_discontinued(html: str) -> bool:
+    """Check if the page indicates the product is discontinued."""
+    import re
+
+    # Check Schema.org availability in raw HTML (fast regex, no full parse)
+    # schema.org/Discontinued or schema.org/OutOfStock
+    if re.search(r"schema\.org/(Discontinued|OutOfStock)", html, re.IGNORECASE):
+        return True
+
+    # Check visible text in the main content area (first 50KB)
+    lower = html[:50_000].lower()
+
+    # These phrases must appear in a prominent context, not in unrelated text.
+    # Check for exact phrase matches in tag text content.
+    for phrase in _DISCONTINUED_PHRASES:
+        if phrase in lower:
+            # Extra check: make sure it's not in a review/comment
+            # Find the phrase position and check surrounding context
+            idx = lower.index(phrase)
+            context = lower[max(0, idx - 200):idx + 200]
+            # If the phrase is near product-related context, it's real
+            if any(w in context for w in (
+                "sản phẩm", "product", "trạng thái", "tình trạng",
+                "status", "thông báo", "notice", "alert",
+                "class=\"", "class='",  # in a styled element
+            )):
+                return True
+
+    return False
 
 
 # ------------------------------------------------------------------

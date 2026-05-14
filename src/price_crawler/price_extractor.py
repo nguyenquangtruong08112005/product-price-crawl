@@ -65,6 +65,13 @@ def clean_price_value(value: Any) -> str | None:
     if value is None:
         return None
 
+    # Handle numeric types directly (JSON-LD often returns float like 2990000.0)
+    if isinstance(value, (int, float)):
+        int_val = int(value)
+        if 1_000 <= int_val <= 500_000_000:
+            return str(int_val)
+        return None
+
     text = str(value).strip()
     if not text:
         return None
@@ -88,6 +95,14 @@ def clean_price_value(value: Any) -> str | None:
     if million_match:
         number = float(million_match.group(1).replace(",", "."))
         return str(int(number * 1_000_000))
+
+    # If text looks like a float string (e.g. "2990000.0"), parse as float first
+    try:
+        float_val = float(text.replace(",", ""))
+        if float_val == int(float_val) and 1_000 <= float_val <= 500_000_000:
+            return str(int(float_val))
+    except (ValueError, OverflowError):
+        pass
 
     digits = re.sub(r"[^\d]", "", text)
     if digits and len(digits) >= 4:
@@ -117,6 +132,14 @@ def walk_json_ld(obj: Any) -> str | None:
         types = {str(node_type).casefold()}
 
     if types.intersection({"product", "offer", "aggregateoffer"}):
+        # Skip non-VND currencies (USD, EUR, etc.)
+        currency = str(obj.get("priceCurrency", "")).upper()
+        if currency and currency not in ("VND", ""):
+            logger.debug(
+                "walk_json_ld: skipping non-VND currency=%s", currency,
+            )
+            return None
+
         for key in ("price", "lowPrice", "highPrice"):
             price = clean_price_value(obj.get(key))
             if price:

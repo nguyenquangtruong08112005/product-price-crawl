@@ -26,3 +26,17 @@ Copy `.env.example` to `.env` and fill `GOOGLE_API_KEY` and `GOOGLE_CSE_CX` for 
 .\.venv\Scripts\python.exe -m bandit -r src
 .\.venv\Scripts\python.exe -m pip_audit
 ```
+
+## Open Result URLs For Manual Check
+
+Open URLs from `output/prices.xlsx` in browser tabs:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\open_result_urls.py --batch-size 10
+```
+
+Preview URLs without opening browser:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\open_result_urls.py --dry-run
+```
