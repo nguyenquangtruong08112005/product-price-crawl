@@ -53,50 +53,50 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
 
 
 # ------------------------------------------------------------------
-# ⓪ Discontinued / out-of-stock detection
+# ⓪ Discontinued product detection
 # ------------------------------------------------------------------
 
-# Phrases that indicate the product is no longer sold.
+# Phrases that indicate the product is PERMANENTLY discontinued.
+# "Hết hàng" / "out of stock" are NOT here — those products may
+# still show a price and we should extract it.
 _DISCONTINUED_PHRASES = (
     "ngừng kinh doanh",
     "ngung kinh doanh",
     "sản phẩm đã ngừng",
     "san pham da ngung",
     "đã ngừng bán",
-    "hết hàng",
-    "het hang",
-    "tạm hết hàng",
-    "out of stock",
+    "ngừng sản xuất",
+    "ngung san xuat",
     "discontinued",
     "no longer available",
+    "không còn kinh doanh",
 )
 
 
 def _is_discontinued(html: str) -> bool:
-    """Check if the page indicates the product is discontinued."""
+    """Check if the page indicates the product is permanently discontinued.
+
+    Note: "hết hàng" (out of stock) is NOT treated as discontinued.
+    Those pages may still display a price and we want to extract it.
+    """
     import re
 
-    # Check Schema.org availability in raw HTML (fast regex, no full parse)
-    # schema.org/Discontinued or schema.org/OutOfStock
-    if re.search(r"schema\.org/(Discontinued|OutOfStock)", html, re.IGNORECASE):
+    # Only schema.org/Discontinued — NOT OutOfStock
+    if re.search(r"schema\.org/Discontinued", html, re.IGNORECASE):
         return True
 
     # Check visible text in the main content area (first 50KB)
     lower = html[:50_000].lower()
 
-    # These phrases must appear in a prominent context, not in unrelated text.
-    # Check for exact phrase matches in tag text content.
     for phrase in _DISCONTINUED_PHRASES:
         if phrase in lower:
-            # Extra check: make sure it's not in a review/comment
-            # Find the phrase position and check surrounding context
             idx = lower.index(phrase)
             context = lower[max(0, idx - 200):idx + 200]
-            # If the phrase is near product-related context, it's real
+            # Must be near product-related context, not in a review/comment
             if any(w in context for w in (
                 "sản phẩm", "product", "trạng thái", "tình trạng",
                 "status", "thông báo", "notice", "alert",
-                "class=\"", "class='",  # in a styled element
+                "class=\"", "class='",
             )):
                 return True
 
