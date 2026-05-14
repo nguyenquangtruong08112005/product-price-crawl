@@ -1,43 +1,34 @@
-"""Debug smart_scan_price for the Odoo case."""
+"""Debug the Tailwind del/p case."""
+import sys, io
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+
 from bs4 import BeautifulSoup
-from price_crawler.smart_scanner import smart_scan_price, _VND_PRICE_RE, _parse_raw_price, _score_candidate
+from price_crawler.smart_scanner import smart_scan_price, _score_candidate, _parse_raw_price, _is_strikethrough, _is_hidden, _VND_PRICE_RE
 import logging
 logging.basicConfig(level=logging.DEBUG)
 
-html = """
-<html><body>
-<div itemprop="offers" class="product_price">
-    <h3>
-        <span class="oe_price"><span class="oe_currency_value">9.000.000</span>&nbsp;</span>
-        <span itemprop="price" style="display:none;">9000000.0</span>
-        <span style="text-decoration: line-through;"><span class="oe_currency_value">10.000.000</span>&nbsp;</span>
-    </h3>
-    <h3 class="css_non_editable_mode_hidden">
-        <span><span class="oe_currency_value">8.333.333</span>&nbsp;</span>
-    </h3>
-</div>
-</body></html>
-"""
+html = '<div class="flex flex-wrap"><p class="text-[24px] font-bold text-white">7.399.000<u class="align-text-top text-[14px]">đ</u></p><del class="text-[20px] font-medium text-white">7.499.000<u>đ</u></del><p class="text-white"><span class="text-[15px]">Tiet kiem</span> <strong class="text-[20px] font-bold">100.000<u>đ</u></strong></p></div>'
 soup = BeautifulSoup(html, "lxml")
 
-# Manually scan like smart_scan_price does
-for tag in soup.find_all(
-    ["span", "p", "div", "strong", "b", "em", "ins", "del",
-     "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small"],
-):
-    text = tag.string or tag.get_text(strip=True)
-    if not text or len(text) > 200:
+for tag in soup.find_all(["span", "p", "div", "strong", "b", "em", "ins", "del",
+     "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small", "u", "bdi"]):
+    if tag.string:
+        text = tag.string.strip()
+    else:
+        direct_texts = [t.strip() for t in tag.find_all(string=True, recursive=False) if t.strip()]
+        text = " ".join(direct_texts) if direct_texts else None
+    if not text:
         continue
     for match in _VND_PRICE_RE.finditer(text):
         raw = match.group(1)
         value = _parse_raw_price(raw)
         if value is None:
             continue
+        strike = _is_strikethrough(tag)
+        hidden = _is_hidden(tag)
         score = _score_candidate(tag, value)
-        cls = tag.get("class", [])
-        parent_cls = tag.parent.get("class", []) if tag.parent and hasattr(tag.parent, "get") else []
-        print(f"  tag=<{tag.name}> class={cls} parent_class={parent_cls} text={text[:40]!r} value={value} score={score}")
+        print(f"  <{tag.name}> text={text!r:25} val={value:>10,} strike={strike} hidden={hidden} score={score:.1f}")
 
-print("\n--- smart_scan_price result ---")
+print()
 result = smart_scan_price(soup)
 print(f"Result: {result}")

@@ -56,29 +56,41 @@ class _Candidate:
     source: str        # debug info: where it was found
 
 
-def _get_element_attrs(tag: Tag) -> str:
-    """Concatenate class + id of an element and its parents for hint matching."""
-    parts: list[str] = []
+def _get_element_tokens(tag: Tag) -> set[str]:
+    """Collect class + id tokens of an element and its parents as a set.
+
+    Returns individual tokens (words) so that 'bold' does NOT match 'old'.
+    """
+    tokens: set[str] = set()
     current: Tag | None = tag
     depth = 0
     while current and current.name and depth < 5:
         cls = current.get("class", [])
         if isinstance(cls, list):
-            parts.extend(cls)
+            for c in cls:
+                # Split compound classes like 'product-price' into
+                # both 'product-price' and individual words.
+                tokens.add(c.lower())
+                for part in re.split(r"[-_]", c.lower()):
+                    if part:
+                        tokens.add(part)
         elif cls:
-            parts.append(str(cls))
+            tokens.add(str(cls).lower())
         tag_id = current.get("id", "")
         if tag_id:
-            parts.append(str(tag_id))
+            tokens.add(str(tag_id).lower())
+            for part in re.split(r"[-_]", str(tag_id).lower()):
+                if part:
+                    tokens.add(part)
         current = current.parent if hasattr(current, "parent") else None
         depth += 1
-    return " ".join(parts).lower()
+    return tokens
 
 
 def _score_candidate(tag: Tag, value: int) -> float:
     """Score a candidate element — higher is better."""
     score = 0.0
-    attrs = _get_element_attrs(tag)
+    tokens = _get_element_tokens(tag)
 
     # --- Hidden elements should be heavily penalized ---
     if _is_hidden(tag):
@@ -89,23 +101,19 @@ def _score_candidate(tag: Tag, value: int) -> float:
         score -= 25.0
 
     # Positive hints in class/id
-    for hint in _PRICE_HINTS:
-        if hint in attrs:
-            score += 10.0
-            break
+    if _PRICE_HINTS & tokens:
+        score += 10.0
 
     # Negative hints — likely NOT the product price
-    for neg in _NEGATIVE_HINTS:
-        if neg in attrs:
-            score -= 15.0
-            break
+    if _NEGATIVE_HINTS & tokens:
+        score -= 15.0
 
     # "special" or "sale" in class → likely the current/discounted price
-    if any(w in attrs for w in ("special", "sale", "new", "final", "current")):
+    if tokens & {"special", "sale", "new", "final", "current"}:
         score += 5.0
 
     # "old" or "original" → the crossed-out price, penalize
-    if any(w in attrs for w in ("old", "original", "compare", "was", "regular", "list")):
+    if tokens & {"old", "original", "compare", "was", "regular", "list"}:
         score -= 20.0
 
     # Penalize very small or very large values (likely not product prices)
@@ -128,7 +136,7 @@ def _score_candidate(tag: Tag, value: int) -> float:
         score += 1.0
 
     # Elements inside <main> or product-area get a bonus
-    if any(w in attrs for w in ("product", "detail", "main", "content")):
+    if tokens & {"product", "detail", "main", "content"}:
         score += 3.0
 
     # Has currency suffix in text → strong signal
@@ -196,7 +204,8 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
     # Scan all text-bearing elements
     for tag in soup.find_all(
         ["span", "p", "div", "strong", "b", "em", "ins", "del",
-         "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small"],
+         "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small",
+         "bdi", "mark", "data", "time", "section"],
     ):
         # Use tag.string for leaf nodes (no child tags) — avoids
         # parent containers aggregating text from ALL children which
@@ -222,12 +231,12 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
                 continue
 
             score = _score_candidate(tag, value)
-            source_attrs = _get_element_attrs(tag)[:80]
+            source_tokens = ", ".join(sorted(_get_element_tokens(tag)))[:80]
             candidates.append(_Candidate(
                 text=text[:100],
                 value=value,
                 score=score,
-                source=f"<{tag.name}> attrs=[{source_attrs}]",
+                source=f"<{tag.name}> tokens=[{source_tokens}]",
             ))
 
     if not candidates:
