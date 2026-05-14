@@ -1,0 +1,42 @@
+{
+  "phongvu.vn": {
+    "search_route": "https://phongvu.vn/tim-kiem?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.71112
+  },
+  "cellphones.com.vn": {
+    "search_route": "https://cellphones.com.vn/catalogsearch/result/?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.7117796
+  },
+  "nguyenkim.com": {
+    "search_route": "https://www.nguyenkim.com/tim-kiem?key={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.7122943
+  },
+  "hanoicomputer.vn": {
+    "search_route": "https://www.hanoicomputer.vn/tim-kiem?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.712813
+  },
+  "gearvn.com": {
+    "search_route": "https://gearvn.com/search?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.713341
+  },
+  "anphatpc.com.vn": {
+    "search_route": "https://www.anphatpc.com.vn/tim-kiem.html?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.7138944
+  },
+  "memoryzone.com.vn": {
+    "search_route": "https://memoryzone.com.vn/search?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.7144814
+  },
+  "phucanh.vn": {
+    "search_route": "https://www.phucanh.vn/search?q={q}",
+    "product_pattern": null,
+    "verified_at": 1778749956.7150073
+  }
+}

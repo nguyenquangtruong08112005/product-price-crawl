@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
+from urllib.parse import unquote, urlparse
 
 from price_crawler.browser_manager import BrowserManager
 from price_crawler.cloak_extractor import CloakExtractor
@@ -21,7 +22,6 @@ from price_crawler.models import (
 from price_crawler.price_extractor import extract_price
 from price_crawler.search import build_provider_chain
 from price_crawler.search.base import ProviderChain
-from price_crawler.search.site_search import SiteSearchProvider
 
 ProgressCallback = Callable[[str], None]
 StopCallback = Callable[[], bool]
@@ -54,7 +54,6 @@ async def run_crawl_job(
         google_cse_cx=config.google_cse_cx,
         tavily_api_keys=config.tavily_api_keys,
     )
-    site_search = SiteSearchProvider()
     cloak = CloakExtractor()
 
     logger.info(
@@ -87,7 +86,6 @@ async def run_crawl_job(
                 keyword=keyword,
                 domains=domains,
                 chain=chain,
-                site_search=site_search,
                 browser=browser,
                 cloak=cloak,
                 progress=progress,
@@ -106,7 +104,6 @@ async def _crawl_keyword(
     keyword: str,
     domains: list[str],
     chain: ProviderChain,
-    site_search: SiteSearchProvider,
     browser: BrowserManager,
     cloak: CloakExtractor,
     progress: ProgressCallback | None,
@@ -115,13 +112,13 @@ async def _crawl_keyword(
         logger.info("Domain mode. keyword=%s domains=%s", keyword, domains[:5])
         tasks = [
             _crawl_domain_result(
-                keyword, domain, chain, site_search, browser, cloak, progress,
+                keyword, domain, chain, browser, cloak, progress,
             )
             for domain in domains[:5]
         ]
     else:
         logger.info("Open search mode. keyword=%s", keyword)
-        urls = await _search_urls(keyword, None, 5, chain, site_search, progress)
+        urls = await _search_urls(keyword, None, 5, chain, progress)
         logger.info("Open search URLs. keyword=%s urls=%s", keyword, urls[:5])
         tasks = [_crawl_url(url, browser, cloak) for url in urls[:5]]
 
@@ -133,16 +130,88 @@ async def _crawl_domain_result(
     keyword: str,
     domain: str,
     chain: ProviderChain,
-    site_search: SiteSearchProvider,
     browser: BrowserManager,
     cloak: CloakExtractor,
     progress: ProgressCallback | None,
 ) -> CrawlResult:
-    urls = await _search_urls(keyword, domain, 1, chain, site_search, progress)
+    urls = await _search_urls(keyword, domain, 3, chain, progress)
     logger.info("Domain search result. keyword=%s domain=%s urls=%s", keyword, domain, urls)
     if not urls:
         return CrawlResult(url="N/A", price="N/A")
+
+    # Pick the best URL — prefer ones whose slug contains the keyword
+    best = _pick_relevant_url(keyword, urls)
+    if best:
+        logger.info("Keyword-URL match. keyword=%s url=%s", keyword, best)
+        return await _crawl_url(best, browser, cloak)
+
+    # No slug match — use the first result but warn
+    logger.warning(
+        "No URL slug matches keyword '%s'. Using first result: %s",
+        keyword, urls[0],
+    )
     return await _crawl_url(urls[0], browser, cloak)
+
+
+def _pick_relevant_url(keyword: str, urls: list[str]) -> str | None:
+    """Return the URL that best matches the keyword.
+
+    Scores each URL based on how prominent the keyword is in the slug.
+    A keyword that IS the product name (e.g. '7640dw' in '…-b7640dw-…')
+    scores higher than one buried in a long compatibility list
+    (e.g. '7810dw' in '…drb027-drum-cho-may-…-mfc-b7810dw-12000-trang').
+
+    Heuristics:
+    - keyword_position / slug_length  → closer to front = better
+    - slug_length inverse             → shorter slug = more focused product
+    - slug segment count              → fewer segments = more focused product
+    """
+    kw_lower = keyword.lower().strip()
+    if not kw_lower:
+        return urls[0] if urls else None
+
+    scored: list[tuple[float, str]] = []
+    for url in urls:
+        try:
+            path = unquote(urlparse(url).path).lower()
+            url_lower = unquote(url).lower()
+        except Exception:
+            continue
+
+        if kw_lower not in path and kw_lower not in url_lower:
+            continue
+
+        # Use path slug for scoring
+        slug = path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
+        pos = slug.find(kw_lower)
+        if pos < 0:
+            pos = len(slug)  # keyword only in query string, lower priority
+
+        # Score: lower is better
+        # Position ratio: where keyword appears (0.0 = start, 1.0 = end)
+        pos_ratio = pos / max(len(slug), 1)
+        # Length penalty: longer slugs are likely listing/compatibility pages
+        len_penalty = len(slug) / 200.0
+        # Segment count: slugs with many '-' segments are multi-product
+        segments = slug.count("-")
+        seg_penalty = segments / 20.0
+
+        score = pos_ratio + len_penalty + seg_penalty
+        scored.append((score, url))
+
+    if not scored:
+        return None
+
+    # Best = lowest score
+    scored.sort(key=lambda x: x[0])
+    best_score, best_url = scored[0]
+
+    logger.debug(
+        "URL relevance scores for '%s': %s",
+        kw_lower,
+        [(f"{s:.3f}", u.split("/")[-1][:50]) for s, u in scored],
+    )
+    return best_url
 
 
 async def _search_urls(
@@ -150,38 +219,20 @@ async def _search_urls(
     domain: str | None,
     limit: int,
     chain: ProviderChain,
-    site_search: SiteSearchProvider,
     progress: ProgressCallback | None,
 ) -> list[str]:
-    # --- Domain-specific search ---
-    # Priority: Google "keyword site:domain" via the provider chain.
-    # This returns DIRECT product-page URLs (not listing pages).
-    # The chain (CloakGoogle → CSE → Tavily → DDG) already appends
-    # "site:{domain}" when domain is set.
-    #
-    # SiteSearchProvider (direct route) is NOT used by default because:
-    # 1. It returns LISTING pages that need further parsing
-    # 2. It guesses routes for unknown domains
-    # Google site:domain returns direct product URLs → much better.
+    """Search for product URLs using the provider chain only.
 
-    urls = await chain.search(
+    Google ``site:domain`` returns DIRECT product-page URLs.
+    No more SiteSearchProvider fallback (listing pages are useless
+    because the pipeline cannot parse search result pages).
+    """
+    return await chain.search(
         keyword,
         domain=domain,
         limit=limit,
         on_status=progress,
     )
-    if urls:
-        return urls
-
-    # If the chain found nothing and we have a domain with a verified
-    # direct search route, try that as a last resort.
-    if domain:
-        direct_urls = await site_search.search(keyword, domain=domain, limit=limit)
-        if direct_urls:
-            _emit(progress, f"[Direct] {domain} → thử trang tìm kiếm nội bộ")
-            return direct_urls
-
-    return []
 
 
 async def _crawl_url(
