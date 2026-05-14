@@ -42,6 +42,17 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
     if price:
         return _validate_price(price, html, url=url)
 
+    # ①b DOM itemprop="price" fallback — catches pages where extruct
+    # fails to build proper microdata (e.g. itemscope without itemtype)
+    price = _try_dom_itemprop(html, url=url)
+    if price:
+        return _validate_price(price, html, url=url)
+
+    # ①c data-product-tracking-info (Odoo e-commerce)
+    price = _try_tracking_data(html, url=url)
+    if price:
+        return _validate_price(price, html, url=url)
+
     # ② trafilatura clean text → smart scan
     price = _try_trafilatura_scan(html)
     if price:
@@ -323,6 +334,73 @@ def _extract_from_schema_item(item: Any) -> str | None:
                 price = _extract_from_schema_item(offer)
                 if price:
                     return price
+
+    return None
+
+
+# ------------------------------------------------------------------
+# ①b DOM itemprop="price" fallback
+# ------------------------------------------------------------------
+
+def _try_dom_itemprop(html: str, *, url: str = "") -> str | None:
+    """Directly find itemprop='price' elements in the DOM.
+
+    extruct sometimes fails to parse microdata when the parent element
+    has itemscope but no itemtype (common in Odoo / custom themes).
+    This fallback uses BeautifulSoup to grab the price directly.
+    """
+    try:
+        soup = BeautifulSoup(html[:300_000], "lxml")
+        for tag in soup.find_all(attrs={"itemprop": "price"}):
+            raw = tag.get("content") or tag.get_text(strip=True)
+            if raw:
+                price = clean_price_value(raw)
+                if price and price != "Liên hệ":
+                    logger.info(
+                        "extract_pipeline: dom-itemprop → %s, url=%s",
+                        price, url,
+                    )
+                    return price
+    except Exception:
+        logger.debug("DOM itemprop scan failed", exc_info=True)
+
+    return None
+
+
+# ------------------------------------------------------------------
+# ①c data-product-tracking-info (Odoo e-commerce)
+# ------------------------------------------------------------------
+
+def _try_tracking_data(html: str, *, url: str = "") -> str | None:
+    """Extract price from data-product-tracking-info attributes.
+
+    Odoo e-commerce stores embed product info including price as JSON
+    in data attributes like:
+      data-product-tracking-info='{"price": 8950000.0, ...}'
+    """
+    import json as _json
+
+    try:
+        soup = BeautifulSoup(html[:300_000], "lxml")
+        for tag in soup.find_all(
+            attrs={"data-product-tracking-info": True},
+        ):
+            raw = tag["data-product-tracking-info"]
+            try:
+                data = _json.loads(raw)
+            except (ValueError, _json.JSONDecodeError):
+                continue
+            raw_price = data.get("price")
+            if raw_price is not None:
+                price = clean_price_value(raw_price)
+                if price and price != "Liên hệ":
+                    logger.info(
+                        "extract_pipeline: tracking-data → %s, url=%s",
+                        price, url,
+                    )
+                    return price
+    except Exception:
+        logger.debug("tracking-data scan failed", exc_info=True)
 
     return None
 
