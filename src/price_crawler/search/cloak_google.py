@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import re
+import time
 from urllib.parse import (
     parse_qs,
     quote_plus,
@@ -46,11 +48,19 @@ _EXCLUDED_DOMAINS = frozenset({
     "voz.vn",
 })
 
-# Delay between searches to look human and avoid CAPTCHA triggers.
-_INTER_SEARCH_DELAY = 4.0
+# Delay range between searches (randomized to look human).
+_MIN_SEARCH_DELAY = 3.0
+_MAX_SEARCH_DELAY = 7.0
 
 # How long to keep one browser instance alive before recycling.
-_MAX_SEARCHES_PER_BROWSER = 25
+# Lower = less chance of CAPTCHA accumulating.
+_MAX_SEARCHES_PER_BROWSER = 15
+
+# Cooldown period (seconds) after hitting CAPTCHA before retrying.
+_CAPTCHA_COOLDOWN = 90.0
+
+# How many CAPTCHA hits before giving up entirely for this session.
+_MAX_CAPTCHA_STRIKES = 3
 
 
 def _is_product_url(url: str) -> bool:
@@ -126,20 +136,29 @@ class CloakGoogleProvider(SearchProvider):
         self._context = None
         self._search_count = 0
         self._lock = asyncio.Lock()
-        self._available = True
+        self._installed = True
+        self._captcha_strikes = 0
+        self._cooldown_until = 0.0  # timestamp when cooldown expires
 
         try:
             import cloakbrowser  # noqa: F401
         except ImportError:
             logger.warning("cloakbrowser not installed — CloakGoogle disabled")
-            self._available = False
+            self._installed = False
 
     @property
     def name(self) -> str:
         return "CloakGoogle"
 
     def is_available(self) -> bool:
-        return self._available
+        if not self._installed:
+            return False
+        if self._captcha_strikes >= _MAX_CAPTCHA_STRIKES:
+            return False
+        # If in cooldown, check if it has expired
+        if self._cooldown_until > 0 and time.monotonic() < self._cooldown_until:
+            return False
+        return True
 
     async def search(
         self,
@@ -241,8 +260,18 @@ class CloakGoogleProvider(SearchProvider):
             content = await page.content()
             lower = content[:3000].lower()
             if "unusual traffic" in lower or "captcha" in lower:
-                logger.warning("CloakGoogle: CAPTCHA detected, marking unavailable")
-                self._available = False
+                self._captcha_strikes += 1
+                cooldown = _CAPTCHA_COOLDOWN * self._captcha_strikes
+                self._cooldown_until = time.monotonic() + cooldown
+                logger.warning(
+                    "CloakGoogle: CAPTCHA detected (strike %d/%d), "
+                    "cooldown %.0fs, recycling browser",
+                    self._captcha_strikes,
+                    _MAX_CAPTCHA_STRIKES,
+                    cooldown,
+                )
+                # Recycle browser to get fresh fingerprint
+                await self._close_browser()
                 return []
 
             # Handle Google consent page if it appears
@@ -267,8 +296,9 @@ class CloakGoogleProvider(SearchProvider):
                 len(urls), keyword, self._search_count,
             )
 
-            # Human-like delay between searches
-            await asyncio.sleep(_INTER_SEARCH_DELAY)
+            # Human-like randomized delay between searches
+            delay = random.uniform(_MIN_SEARCH_DELAY, _MAX_SEARCH_DELAY)
+            await asyncio.sleep(delay)
             return urls
 
         except Exception:
