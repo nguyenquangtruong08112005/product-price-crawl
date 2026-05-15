@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from bs4 import BeautifulSoup, Tag
@@ -38,13 +39,45 @@ _PRICE_HINTS = frozenset({
 })
 
 # Words in class/id that suggest it's NOT a product sale price.
-_NEGATIVE_HINTS = frozenset({
+# Words in class/id that suggest old/original price (before discount).
+_OLD_PRICE_HINTS = frozenset({
     "old", "original", "compare", "was", "regular", "list",
+    "before", "gia-cu", "gia-goc", "price-old", "price-original",
+    "price-compare", "price-was", "origin",
+})
+
+_NEGATIVE_HINTS = frozenset({
     "shipping", "fee", "total", "cart", "sum",
     "header", "footer", "nav", "menu", "sidebar", "banner",
     "comment", "review", "rating", "count", "qty",
     "phone", "tel", "hotline", "fax",
 })
+
+_SALE_LABEL_RE = re.compile(
+    r"gia\s*(khuyen\s*mai|uu\s*dai|sale|dac\s*biet|tot)",
+    re.IGNORECASE,
+)
+
+_CURRENT_PRICE_LABEL_RE = re.compile(
+    r"gia\s*(ban|online|hien\s*tai)?\s*:|sale\s*price|current\s*price",
+    re.IGNORECASE,
+)
+
+_OLD_LABEL_RE = re.compile(
+    r"gia\s*(goc|niem\s*yet|thi\s*truong|cu)|regular\s*price|list\s*price",
+    re.IGNORECASE,
+)
+
+_DISCOUNT_AMOUNT_LABEL_RE = re.compile(
+    r"giam|tiet\s*kiem|voucher|coupon|qua\s*tang|tang\s*ngay|hoan\s*tien"
+    r"|khuyen\s*mai(?!\s*:?\s*\d)",
+    re.IGNORECASE,
+)
+
+_PHONE_LABEL_RE = re.compile(
+    r"hotline|tong\s*dai|lien\s*he|tu\s*van|dien\s*thoai|phone|tel|call",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -96,9 +129,27 @@ def _score_candidate(tag: Tag, value: int) -> float:
     if _is_hidden(tag):
         score -= 50.0
 
-    # --- Strikethrough / line-through = old price ---
+    # --- Strikethrough / line-through = old price (strong signal) ---
     if _is_strikethrough(tag):
+        score -= 40.0
+
+    # --- <ins> tag = sale/new price (common HTML pattern) ---
+    if _is_sale_tag(tag):
+        score += 12.0
+
+    nearby_text = _normalized_price_context(tag)
+    if _PHONE_LABEL_RE.search(nearby_text):
+        score -= 90.0
+    elif _SALE_LABEL_RE.search(nearby_text):
+        score += 75.0
+    elif _CURRENT_PRICE_LABEL_RE.search(nearby_text):
+        score += 18.0
+    elif _DISCOUNT_AMOUNT_LABEL_RE.search(nearby_text):
+        score -= 70.0
+    elif _OLD_LABEL_RE.search(nearby_text):
         score -= 25.0
+
+    score += _score_price_cluster(tag, value)
 
     # Positive hints in class/id
     if _PRICE_HINTS & tokens:
@@ -109,12 +160,14 @@ def _score_candidate(tag: Tag, value: int) -> float:
         score -= 15.0
 
     # "special" or "sale" in class → likely the current/discounted price
-    if tokens & {"special", "sale", "new", "final", "current"}:
-        score += 5.0
+    if tokens & {"special", "sale", "new", "final", "current",
+                 "gia-km", "price-sale", "discount", "promo",
+                 "khuyen-mai", "khuyenmai", "gia-ban"}:
+        score += 15.0
 
-    # "old" or "original" → the crossed-out price, penalize
-    if tokens & {"old", "original", "compare", "was", "regular", "list"}:
-        score -= 20.0
+    # Old/original price class → the crossed-out price, penalize heavily
+    if _OLD_PRICE_HINTS & tokens:
+        score -= 30.0
 
     # Penalize very small or very large values (likely not product prices)
     if value < 10_000:
@@ -147,6 +200,113 @@ def _score_candidate(tag: Tag, value: int) -> float:
     return score
 
 
+def _normalized_nearby_text(tag: Tag) -> str:
+    """Return short accent-insensitive context around a price element."""
+    for el in (tag.parent, getattr(tag.parent, "parent", None)):
+        if el is None or not hasattr(el, "get_text"):
+            continue
+        text = el.get_text(" ", strip=True)
+        if text and len(text) <= 300:
+            context = text
+            break
+    else:
+        context = ""
+
+    decomposed = unicodedata.normalize("NFD", context)
+    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    ascii_text = ascii_text.replace("đ", "d").replace("Đ", "D")
+    return re.sub(r"\s+", " ", ascii_text).casefold()
+
+
+def _normalized_price_context(tag: Tag) -> str:
+    """Return label context near the price, with mojibake repaired when possible."""
+    context = ""
+    fallback = tag.get_text(" ", strip=True) if hasattr(tag, "get_text") else ""
+    for el in (tag, tag.parent, getattr(tag.parent, "parent", None)):
+        if el is None or not hasattr(el, "get_text"):
+            continue
+        text = el.get_text(" ", strip=True)
+        if (
+            text
+            and len(text) <= 300
+            and _has_meaningful_label_text(text)
+            and len(_VND_PRICE_RE.findall(text)) == 1
+        ):
+            context = text
+            break
+    if not context:
+        context = fallback
+
+    try:
+        context = context.encode("latin1").decode("utf-8")
+    except UnicodeError:
+        pass
+
+    decomposed = unicodedata.normalize("NFD", context)
+    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    ascii_text = ascii_text.replace("\u0111", "d").replace("\u0110", "D")
+    return re.sub(r"\s+", " ", ascii_text).casefold()
+
+
+def _has_meaningful_label_text(text: str) -> bool:
+    """Return True if text contains label words, not just a price + currency."""
+    try:
+        text = text.encode("latin1").decode("utf-8")
+    except UnicodeError:
+        pass
+
+    decomposed = unicodedata.normalize("NFD", text)
+    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    ascii_text = ascii_text.replace("\u0111", "d").replace("\u0110", "D").casefold()
+    ascii_text = _VND_PRICE_RE.sub(" ", ascii_text)
+    ascii_text = re.sub(r"\b(vnd|vn?d)\b|[₫đ]", " ", ascii_text)
+    ascii_text = re.sub(r"[^a-z]+", " ", ascii_text)
+    return any(len(token) >= 2 for token in ascii_text.split())
+
+
+def _score_price_cluster(tag: Tag, value: int) -> float:
+    """Prefer the lower current price in compact old-price/discount clusters."""
+    current: Tag | None = tag
+    depth = 0
+    while current and getattr(current, "name", None) and depth < 5:
+        if hasattr(current, "get_text"):
+            text = current.get_text(" ", strip=True)
+            if text and len(text) <= 500 and _looks_like_discount_cluster(text):
+                values = [
+                    parsed
+                    for raw in _VND_PRICE_RE.findall(text)
+                    if (parsed := _parse_raw_price(raw)) is not None
+                ]
+                unique_values = sorted(set(values))
+                if 2 <= len(unique_values) <= 4:
+                    if value == unique_values[0]:
+                        return 35.0
+                    if value > unique_values[0]:
+                        return -25.0
+        current = current.parent if hasattr(current, "parent") else None
+        depth += 1
+    return 0.0
+
+
+def _looks_like_discount_cluster(text: str) -> bool:
+    normalized = _normalize_label_text(text)
+    return bool(
+        re.search(r"[-−]?\s*\d{1,2}\s*%", normalized)
+        or re.search(r"\bgiam\s*gia\b|\btiet\s*kiem\b|\bsale\b", normalized)
+    )
+
+
+def _normalize_label_text(text: str) -> str:
+    try:
+        text = text.encode("latin1").decode("utf-8")
+    except UnicodeError:
+        pass
+    decomposed = unicodedata.normalize("NFD", text)
+    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    ascii_text = ascii_text.replace("\u0111", "d").replace("\u0110", "D")
+    return re.sub(r"\s+", " ", ascii_text).casefold()
+
+
 def _is_hidden(tag: Tag) -> bool:
     """Check if the element or a close ancestor is hidden."""
     for el in (tag, tag.parent, getattr(tag.parent, "parent", None)):
@@ -176,6 +336,29 @@ def _is_strikethrough(tag: Tag) -> bool:
             return True
         # <del>, <s>, <strike> tags
         if hasattr(el, "name") and el.name in ("del", "s", "strike"):
+            return True
+    return False
+
+
+def _is_sale_tag(tag: Tag) -> bool:
+    """Check if the element is inside a sale/discount wrapper.
+
+    Common patterns:
+    - <ins> tag (WordPress/WooCommerce sale price wrapper)
+    - class containing 'sale', 'special', 'discount', 'promo'
+    """
+    for el in (tag, tag.parent, getattr(tag.parent, "parent", None)):
+        if el is None or not hasattr(el, "attrs"):
+            continue
+        # <ins> tag is the standard sale price wrapper
+        if hasattr(el, "name") and el.name == "ins":
+            return True
+        # Check class names for sale-related patterns
+        classes = " ".join(el.get("class", [])).lower() if el.get("class") else ""
+        if any(s in classes for s in (
+            "sale", "special", "discount", "promo", "khuyen-mai",
+            "gia-km", "price-new", "price-sale", "current-price",
+        )):
             return True
     return False
 
@@ -247,6 +430,13 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
     candidates.sort(key=lambda c: -c.score)
 
     best = candidates[0]
+    if best.score < 0:
+        logger.info(
+            "Smart scan: rejected %s (score=%.1f, source=%s) from %d candidates",
+            best.value, best.score, best.source, len(candidates),
+        )
+        return None
+
     logger.info(
         "Smart scan: picked %s (score=%.1f, source=%s) from %d candidates",
         best.value, best.score, best.source, len(candidates),
@@ -260,4 +450,3 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
         )
 
     return str(best.value)
-

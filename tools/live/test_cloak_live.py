@@ -12,7 +12,7 @@ logging.basicConfig(
 os.environ["PRICE_CRAWLER_HEADLESS"] = "false"
 
 
-async def main():
+async def main() -> None:
     from price_crawler.search.cloak_google import CloakGoogleProvider
 
     provider = CloakGoogleProvider()

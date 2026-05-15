@@ -1,7 +1,7 @@
 import httpx
 import respx
 
-from price_crawler.google_search import (
+from price_crawler.search.google_playwright import (
     SearchClient,
     build_query,
     normalize_google_href,

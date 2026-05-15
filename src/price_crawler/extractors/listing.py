@@ -28,6 +28,17 @@ _NON_PRODUCT_PATHS = re.compile(
     re.IGNORECASE,
 )
 
+# URL path segments that indicate accessories/consumables — NOT the main product.
+# These match ink cartridges, toner, drums, cables, etc. that appear in search
+# results because they are compatible with the searched printer model.
+_ACCESSORY_PATHS = re.compile(
+    r"(hop-muc|muc-in|muc-may-in|cartridge|toner|trong-tu|drum|cuon-giay"
+    r"|ribbon|head-in|dau-in|dau-phun|day-cap|cable|phu-kien|accessory"
+    r"|giay-in|paper|linh-kien|part|roller|fuser|belt|waste"
+    r"|tnb\d|tn-?\d|dr-?\d|ink-?\d|cl-?\d|pg-?\d)",
+    re.IGNORECASE,
+)
+
 
 def extract_product_links(
     html: str,
@@ -78,6 +89,13 @@ def extract_product_links(
 
         # Skip non-product paths
         if _NON_PRODUCT_PATHS.search(path):
+            continue
+
+        # Skip accessories/consumables (ink, toner, drum, etc.)
+        if _ACCESSORY_PATHS.search(path):
+            logger.debug(
+                "listing_parser: skipping accessory URL %s", full_url,
+            )
             continue
 
         # Skip root / very short paths

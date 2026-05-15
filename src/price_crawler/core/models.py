@@ -10,8 +10,8 @@ STATUS_ERROR = "error"
 
 @dataclass(slots=True)
 class CrawlResult:
-    url: str = "N/A"
-    price: str = "N/A"
+    url: str = ""
+    price: str = "Không có sản phẩm"
     status: str = STATUS_NOT_FOUND
     error: str | None = None
 

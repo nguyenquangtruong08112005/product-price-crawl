@@ -10,10 +10,10 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from price_crawler.config import _parse_keys, load_config
-from price_crawler.crawl_service import run_crawl_job
-from price_crawler.logging_config import log_file_path, logs_dir, setup_logging
-from price_crawler.paths import configure_playwright_browser_path
+from price_crawler.core.config import load_config
+from price_crawler.core.logging_config import log_file_path, logs_dir, setup_logging
+from price_crawler.core.paths import configure_playwright_browser_path
+from price_crawler.services.crawl import run_crawl_job
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,6 @@ class PriceCrawlerApp(ctk.CTk):
         self.keyword_box.grid(row=1, column=0, sticky="nsew", padx=(20, 10), pady=10)
         self.keyword_box.insert("1.0", "Máy in Canon G3020\nMáy in HP M211D")
 
-        # ── Right sidebar ──────────────────────────────────────────
         side = ctk.CTkFrame(self)
         side.grid(row=1, column=1, sticky="nsew", padx=(10, 20), pady=10)
         side.grid_columnconfigure(0, weight=1)
@@ -61,34 +60,6 @@ class PriceCrawlerApp(ctk.CTk):
         self.domain_box.grid(row=row_idx, column=0, sticky="ew", padx=14, pady=(0, 12))
         row_idx += 1
 
-        # Google API Key
-        ctk.CTkLabel(side, text="Google API Key").grid(
-            row=row_idx, column=0, sticky="w", padx=14
-        )
-        row_idx += 1
-        self.api_key_entry = ctk.CTkEntry(side, show="*")
-        self.api_key_entry.grid(row=row_idx, column=0, sticky="ew", padx=14, pady=(4, 8))
-        row_idx += 1
-
-        # Google CSE CX
-        ctk.CTkLabel(side, text="Google CSE CX").grid(
-            row=row_idx, column=0, sticky="w", padx=14
-        )
-        row_idx += 1
-        self.cx_entry = ctk.CTkEntry(side)
-        self.cx_entry.grid(row=row_idx, column=0, sticky="ew", padx=14, pady=(4, 8))
-        row_idx += 1
-
-        # Tavily API Keys (multi-key)
-        ctk.CTkLabel(side, text="Tavily API Keys (mỗi dòng 1 key)").grid(
-            row=row_idx, column=0, sticky="w", padx=14
-        )
-        row_idx += 1
-        self.tavily_box = ctk.CTkTextbox(side, height=80, wrap="word")
-        self.tavily_box.grid(row=row_idx, column=0, sticky="ew", padx=14, pady=(4, 8))
-        row_idx += 1
-
-        # Output path
         self.output_path = ctk.StringVar(value=str(Path.cwd() / "output" / "prices.xlsx"))
         ctk.CTkLabel(side, text="File Excel output").grid(
             row=row_idx, column=0, sticky="w", padx=14
@@ -103,7 +74,6 @@ class PriceCrawlerApp(ctk.CTk):
         )
         row_idx += 1
 
-        # Buttons
         self.run_button = ctk.CTkButton(side, text="Run", command=self.start_job)
         self.run_button.grid(row=row_idx, column=0, sticky="ew", padx=14, pady=(8, 8))
         row_idx += 1
@@ -118,9 +88,7 @@ class PriceCrawlerApp(ctk.CTk):
 
         self.open_log_button = ctk.CTkButton(side, text="Open log folder", command=self.open_logs)
         self.open_log_button.grid(row=row_idx, column=0, sticky="ew", padx=14, pady=(0, 12))
-        row_idx += 1
 
-        # ── Log box ────────────────────────────────────────────────
         self.log_box = ctk.CTkTextbox(self, height=180, wrap="word")
         self.log_box.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=20, pady=(0, 20))
         self.log(f"Log file: {log_file_path()}")
@@ -176,16 +144,7 @@ class PriceCrawlerApp(ctk.CTk):
     def _run_async_job(self, keywords: str, domains: str, output_path: str) -> None:
         try:
             logger.info("Starting crawl job. output_path=%s", output_path)
-
-            # Parse Tavily keys from the UI textbox
-            tavily_raw = self.tavily_box.get("1.0", "end").strip()
-            tavily_keys = _parse_keys(tavily_raw) if tavily_raw else []
-
-            config = load_config(
-                google_api_key=self.api_key_entry.get().strip() or None,
-                google_cse_cx=self.cx_entry.get().strip() or None,
-                tavily_api_keys=tavily_keys,
-            )
+            config = load_config()
             asyncio.run(
                 run_crawl_job(
                     raw_keywords=keywords,

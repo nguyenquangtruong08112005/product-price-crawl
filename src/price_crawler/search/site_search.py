@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from urllib.parse import quote_plus
 
-from price_crawler.input_parser import normalize_domain
+from price_crawler.core.input_parser import normalize_domain
 from price_crawler.search.base import SearchProvider
 
 logger = logging.getLogger(__name__)
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 # Known search-page URL templates for popular VN e-commerce sites.
 # {q} is replaced with the URL-encoded keyword.
 _PATTERNS: dict[str, str] = {
-    "phongvu.vn": "https://phongvu.vn/tim-kiem?q={q}",
+    "phongvu.vn": "https://phongvu.vn/search?querry={q}",
     "hacom.vn": "https://hacom.vn/tim?q={q}",
     "toannhan.com": "https://toannhan.com/shop?search={q}",
     "dinhvangcomputer.vn": "https://www.dinhvangcomputer.vn/tim-kiem.html?q={q}",

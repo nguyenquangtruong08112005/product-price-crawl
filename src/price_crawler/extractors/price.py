@@ -5,8 +5,8 @@ import logging
 import re
 from typing import Any
 
-from price_crawler.debug_dump import dump_html
-from price_crawler.google_search import BLOCKED_PATTERNS
+from price_crawler.extractors.debug_dump import dump_html
+from price_crawler.search.google_playwright import BLOCKED_PATTERNS
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +141,7 @@ def walk_json_ld(obj: Any) -> str | None:
             )
             return None
 
-        for key in ("price", "lowPrice", "highPrice"):
+        for key in ("lowPrice", "price", "highPrice"):
             price = clean_price_value(obj.get(key))
             if price:
                 return price
@@ -193,7 +193,7 @@ def extract_price_from_text(text: str) -> str:
             candidates.append(value)
 
     if not candidates:
-        return "N/A"
+        return "Không có sản phẩm"
 
     return str(min(candidates))
 
@@ -201,7 +201,15 @@ def extract_price_from_text(text: str) -> str:
 async def extract_price(page, url: str) -> str:
     try:
         logger.info("Navigating product page. url=%s", url)
-        await page.goto(url, wait_until="domcontentloaded", timeout=35_000)
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=35_000)
+
+        # Check HTTP status — abort on 4xx/5xx error pages
+        if response and response.status >= 400:
+            logger.info(
+                "Playwright: HTTP %d for %s — skipping", response.status, url,
+            )
+            return "Không có sản phẩm"
+
         await page.wait_for_timeout(800)
 
         html = await page.content()
@@ -209,8 +217,14 @@ async def extract_price(page, url: str) -> str:
             dump_html(url, html, reason="blocked")
             return "Bị chặn"
 
+        # Check for soft-404 (server returns 200 but page shows error)
+        from price_crawler.extractors.cloak import _is_error_page
+        if _is_error_page(html):
+            logger.info("Playwright: soft-404 at %s", url)
+            return "Không có sản phẩm"
+
         # Use unified extraction pipeline on rendered HTML
-        from price_crawler.extract_pipeline import extract_price_from_html
+        from price_crawler.extractors.pipeline import extract_price_from_html
         price = extract_price_from_html(html, url=url)
         if price:
             logger.info("Price found via pipeline. url=%s price=%s", url, price)
@@ -219,7 +233,7 @@ async def extract_price(page, url: str) -> str:
         # Last resort: text fallback on body text
         body_text = await page.locator("body").inner_text(timeout=10_000)
         price = extract_price_from_text(body_text)
-        if price in ("N/A", "Liên hệ"):
+        if price in ("Không có sản phẩm", "Liên hệ"):
             dump_html(url, html, reason="no_price")
         logger.info("Price found via text fallback. url=%s price=%s", url, price)
         return price

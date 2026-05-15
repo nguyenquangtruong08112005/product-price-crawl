@@ -160,8 +160,7 @@ class TavilyProvider(SearchProvider):
                     )
                     if resp.status_code == 200:
                         data = resp.json()
-                        used = data.get("total_credits_used", data.get("used", 0))
-                        limit = data.get("total_credits_limit", data.get("limit", 1000))
+                        used, limit = _parse_usage_payload(data)
                         remaining = limit - used
                         exhausted = idx in self._exhausted
                         results.append({
@@ -197,3 +196,26 @@ async def check_tavily_credits(api_keys: list[str]) -> list[dict]:
     provider = TavilyProvider(api_keys)
     return await provider.check_credits()
 
+
+def _parse_usage_payload(data: dict) -> tuple[int, int]:
+    """Parse Tavily usage from current and legacy API response shapes."""
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    key = data.get("key") if isinstance(data.get("key"), dict) else {}
+
+    used = (
+        account.get("plan_usage")
+        or account.get("usage")
+        or key.get("usage")
+        or data.get("total_credits_used")
+        or data.get("used")
+        or 0
+    )
+    limit = (
+        account.get("plan_limit")
+        or account.get("limit")
+        or key.get("limit")
+        or data.get("total_credits_limit")
+        or data.get("limit")
+        or 1000
+    )
+    return int(used), int(limit)

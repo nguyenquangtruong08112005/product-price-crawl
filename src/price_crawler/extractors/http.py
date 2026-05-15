@@ -12,8 +12,8 @@ import logging
 
 import httpx
 
-from price_crawler.debug_dump import dump_html
-from price_crawler.extract_pipeline import extract_price_from_html
+from price_crawler.extractors.debug_dump import dump_html
+from price_crawler.extractors.pipeline import extract_price_from_html
 
 logger = logging.getLogger(__name__)
 

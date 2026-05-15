@@ -6,8 +6,8 @@ import logging
 
 import httpx
 
-from price_crawler.google_search import build_query, parse_google_api_items
 from price_crawler.search.base import QuotaExhaustedError, SearchProvider
+from price_crawler.search.google_playwright import build_query, parse_google_api_items
 
 logger = logging.getLogger(__name__)
 

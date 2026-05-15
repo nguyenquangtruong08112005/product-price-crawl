@@ -1,7 +1,7 @@
 """Tests for smart_scanner module."""
 from bs4 import BeautifulSoup
 
-from price_crawler.smart_scanner import smart_scan_price
+from price_crawler.extractors.smart_scanner import smart_scan_price
 
 
 def _make_soup(html: str) -> BeautifulSoup:
@@ -64,3 +64,101 @@ def test_smart_scan_filters_phone_numbers():
     </body></html>
     """
     assert smart_scan_price(_make_soup(html)) == "2990000"
+
+
+def test_smart_scan_ignores_struck_through_old_price():
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <span class="price-old" style="text-decoration: line-through">12.990.000</span>
+        <span class="price-new">12.690.000</span>
+      </div>
+    </body></html>
+    """
+
+    assert smart_scan_price(_make_soup(html)) == "12690000"
+
+
+def test_smart_scan_prefers_sale_label_when_css_classes_are_reversed():
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <div class="item__code">
+          Giá bán: <span class="price__new">11.990.000</span>
+        </div>
+        <div class="item__code">
+          Giá khuyến mãi: <span class="price__old">11.790.000</span>
+        </div>
+      </div>
+    </body></html>
+    """
+
+    assert smart_scan_price(_make_soup(html)) == "11790000"
+
+
+def test_smart_scan_ignores_discount_amounts_and_vouchers():
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Printer</h1>
+        <div class="price-current">7.899.000</div>
+        <div class="tooltip-specialOffer">Khuyến mãi: Giảm ngay 200.000 VND</div>
+        <div class="coupon">Tặng ngay 100.000 VND khi mua thêm mực</div>
+      </div>
+    </body></html>
+    """
+
+    assert smart_scan_price(_make_soup(html)) == "7899000"
+
+
+def test_smart_scan_ignores_hotline_numbers():
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Printer</h1>
+        <div class="price-current">7.400.000</div>
+        <div class="support">Liên hệ hotline 035.666.555</div>
+      </div>
+    </body></html>
+    """
+
+    assert smart_scan_price(_make_soup(html)) == "7400000"
+
+
+def test_smart_scan_uses_parent_label_when_price_span_has_only_currency():
+    html = """
+    <html><body>
+      <ul class="box-product-detail">
+        <li>
+          <div class="item__code">
+            Giá bán:
+            <span class="price__new l">11.990.000 đ</span>
+          </div>
+        </li>
+        <li>
+          <div class="item__code">
+            Giá khuyến mãi:
+            <span class="price__old">11.790.000 đ</span>
+          </div>
+        </li>
+      </ul>
+    </body></html>
+    """
+
+    assert smart_scan_price(_make_soup(html)) == "11790000"
+
+
+def test_smart_scan_prefers_lower_price_in_discount_cluster():
+    html = """
+    <html><body>
+      <div direction="column" class="css-15ptu3">
+        <div direction="row" height="1rem" class="css-e27pu7">
+          <div type="body" color="textSecondary" class="css-1c1g4de">9.090.000 ₫</div>
+          <div type="body" color="#F5222D" class="css-1g4m5j2">-5%</div>
+        </div>
+        <div type="title" color="primary500" class="css-1l6r0xt">8.650.000 ₫</div>
+      </div>
+    </body></html>
+    """
+
+    assert smart_scan_price(_make_soup(html)) == "8650000"

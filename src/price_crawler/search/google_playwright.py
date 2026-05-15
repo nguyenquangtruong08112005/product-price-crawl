@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 import httpx
 
-from price_crawler.input_parser import normalize_domain
+from price_crawler.core.input_parser import normalize_domain
 
 logger = logging.getLogger(__name__)
 

@@ -1,5 +1,7 @@
 """Quick test: extruct vs old parser on real e-commerce pages."""
+
 import asyncio
+
 import httpx
 
 URLS = [
@@ -14,7 +16,7 @@ HEADERS = {
 }
 
 
-async def test_url(url: str):
+async def test_url(url: str) -> None:
     print(f"\n{'='*60}")
     print(f"URL: {url}")
     try:
@@ -26,7 +28,8 @@ async def test_url(url: str):
         print(f"  HTML length: {len(html)}")
 
         # Test new pipeline
-        from price_crawler.extract_pipeline import extract_price_from_html
+        from price_crawler.extractors.pipeline import extract_price_from_html
+
         price = extract_price_from_html(html, url=url)
         print(f"  Pipeline result: {price}")
 
@@ -34,7 +37,7 @@ async def test_url(url: str):
         print(f"  ERROR: {e}")
 
 
-async def main():
+async def main() -> None:
     for url in URLS:
         await test_url(url)
 

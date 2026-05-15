@@ -12,12 +12,13 @@ by the callers (http_extractor, cloak_extractor, browser extractor).
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
-from price_crawler.price_extractor import clean_price_value, walk_json_ld
-from price_crawler.smart_scanner import smart_scan_price
+from price_crawler.extractors.price import clean_price_value, walk_json_ld
+from price_crawler.extractors.smart_scanner import smart_scan_price
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,12 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
     # rejects (returns None), fall through to the next method.
 
     # ① extruct — structured data (JSON-LD, Microdata, OpenGraph)
+    price = _try_primary_product_dom(html, url=url)
+    if price:
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
+
     price = _try_extruct(html, url=url)
     if price:
         validated = _validate_price(price, html, url=url)
@@ -89,6 +96,132 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
     return None
 
 
+_PRIMARY_SCOPE_HINTS = re.compile(
+    r"product|detail|summary|main|content|item|pro-detail|product-detail",
+    re.IGNORECASE,
+)
+
+_NON_PRIMARY_SCOPE_HINTS = re.compile(
+    r"related|similar|recommend|suggest|upsell|cross|also|viewed|blog|news"
+    r"|comment|review|footer|header|nav|menu|sidebar|banner"
+    r"|tabs?|content-page|title-list-detail|description|specification",
+    re.IGNORECASE,
+)
+
+_RELATED_TEXT_RE = re.compile(
+    r"c[oó]\s*th[eể]\s*th[eê]m|s[aả]n\s*ph[aẩ]m\s*li[eê]n\s*quan"
+    r"|s[aả]n\s*ph[aẩ]m\s*c[uù]ng\s*lo[aạ]i|s[aả]n\s*ph[aẩ]m\s*t[uư][oơ]ng\s*t[uự]",
+    re.IGNORECASE,
+)
+
+_PRICE_TEXT_RE = re.compile(r"\d{1,3}(?:[.,]\d{3}){1,4}")
+
+_RELATED_TEXT_RE = re.compile(
+    _RELATED_TEXT_RE.pattern
+    + r"|s[aả]n\s*ph[aẩ]m\s*c[uù]ng\s*ph[aâ]n\s*kh[uú]c\s*gi[aá]"
+    + r"|san\s*pham\s*cung\s*phan\s*khuc\s*gia|cung\s*phan\s*khuc\s*gia|cung\s*tam\s*gia",
+    re.IGNORECASE,
+)
+
+
+def _try_primary_product_dom(html: str, *, url: str = "") -> str | None:
+    """Extract visible price from the primary product-detail area."""
+    try:
+        soup = BeautifulSoup(html[:500_000], "lxml")
+    except Exception:
+        logger.debug("Primary product DOM parse failed", exc_info=True)
+        return None
+
+    _remove_non_primary_sections(soup)
+
+    for _score, tag in _primary_scope_candidates(soup):
+        scoped = BeautifulSoup(str(tag), "lxml")
+        price = smart_scan_price(scoped)
+        if price:
+            if price.isdigit() and int(price) < _MIN_CREDIBLE_PRICE:
+                continue
+            logger.info("extract_pipeline: primary-dom -> %s, url=%s", price, url)
+            return price
+
+    return None
+
+
+def _remove_non_primary_sections(soup: BeautifulSoup) -> None:
+    """Drop sections that often contain related products or page chrome."""
+    for tag in list(soup.find_all(True)):
+        if not isinstance(tag, Tag):
+            continue
+        ident = _tag_identity(tag)
+        text_head = tag.get_text(" ", strip=True)[:300]
+        related_match = _RELATED_TEXT_RE.search(text_head)
+        if _NON_PRIMARY_SCOPE_HINTS.search(ident) or (
+            related_match and related_match.start() < 80 and not tag.find(["h1", "h2"])
+        ):
+            tag.decompose()
+
+
+def _primary_scope_candidates(soup: BeautifulSoup) -> list[tuple[int, Tag]]:
+    candidates: list[tuple[int, Tag]] = []
+    seen: set[int] = set()
+
+    for tag in soup.find_all(["main", "article", "section", "div"]):
+        if not isinstance(tag, Tag):
+            continue
+        ident = _tag_identity(tag)
+        text = tag.get_text(" ", strip=True)
+        if not text or len(text) > 25_000:
+            continue
+        text_for_scan = _truncate_related_tail(text)
+        if len(text) < 80 and not tag.find(["h1", "h2"]):
+            continue
+        if not _PRICE_TEXT_RE.search(text_for_scan):
+            continue
+        if not (_PRIMARY_SCOPE_HINTS.search(ident) or tag.find(["h1", "h2"])):
+            continue
+
+        score = 0
+        if _PRIMARY_SCOPE_HINTS.search(ident):
+            score += 20
+        if tag.find("h1"):
+            score += 20
+        elif tag.find("h2"):
+            score += 8
+        if re.search(r"price|gia|giá|sale|current|new|khuyen|khuyến", ident, re.IGNORECASE):
+            score += 10
+        if re.search(r"mua\s*ngay|add\s*to\s*cart|them\s*gio", text_for_scan, re.IGNORECASE):
+            score += 10
+        if len(text_for_scan) < 5_000:
+            score += 8
+        elif len(text_for_scan) < 12_000:
+            score += 3
+
+        marker = id(tag)
+        if marker not in seen:
+            seen.add(marker)
+            candidates.append((score, tag))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates
+
+
+def _truncate_related_tail(text: str) -> str:
+    match = _RELATED_TEXT_RE.search(text)
+    if not match:
+        return text
+    return text[:match.start()]
+
+
+def _tag_identity(tag: Tag) -> str:
+    if not getattr(tag, "attrs", None):
+        return tag.name or ""
+    classes = tag.get("class") or []
+    if not isinstance(classes, list):
+        classes = [str(classes)]
+    return " ".join(
+        [tag.name or "", str(tag.get("id") or ""), *[str(c) for c in classes]]
+    )
+
+
 # ------------------------------------------------------------------
 # ⓪b Contact-price detection ("Liên hệ")
 # ------------------------------------------------------------------
@@ -97,6 +230,8 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
 _CONTACT_PHRASES = (
     "liên hệ",
     "lien he",
+    "hàng sắp về",
+    "hang sap ve",
     "liên hệ để có giá",
     "gọi để biết giá",
     "goi de biet gia",
@@ -105,6 +240,12 @@ _CONTACT_PHRASES = (
     "contact for price",
     "giá: liên hệ",
     "giá liên hệ",
+)
+
+_CONTACT_PHONE_HINTS = re.compile(
+    r"hotline|tong\s*dai|t[oổ]ng\s*d[aà]i|nhan\s*phim|nh[aấ]n\s*ph[ií]m"
+    r"|tu\s*van|t[uư]\s*v[aấ]n|\b(?:1800|1900)[.,]?\d+",
+    re.IGNORECASE,
 )
 
 # CSS classes / ids / itemprop that typically wrap the price on product pages.
@@ -116,6 +257,18 @@ _PRICE_ZONE_PATTERNS = (
     "gia",
     'itemprop="price"',
     'itemprop="offers"',
+)
+
+_PRIMARY_PRICE_HINTS_RE = re.compile(
+    r"final|current|new|sale|special|main-price|price-current|price-new|price-final"
+    r"|product_info_price_value-final|nk-price-final|final-price",
+    re.IGNORECASE,
+)
+
+_NON_PRIMARY_PRICE_CONTEXT_RE = re.compile(
+    r"old|real|regular|saved|amount|discount|percent|promo|coupon|gift|option"
+    r"|contact|confirm|ribbon|related|similar|suggest|carousel|owl|slide",
+    re.IGNORECASE,
 )
 
 
@@ -135,6 +288,9 @@ def _is_contact_price(html: str) -> bool:
 
     # Quick exit: no contact phrase at all
     if not any(phrase in lower for phrase in _CONTACT_PHRASES):
+        return False
+
+    if _has_primary_numeric_price(html[:scan_limit]):
         return False
 
     # Strategy 1: DOM-based — parse HTML and check price-class elements
@@ -157,27 +313,12 @@ def _is_contact_price(html: str) -> bool:
                         has_numeric = re.search(
                             r"\d{1,3}(?:[.,]\d{3}){1,4}", tag_text,
                         )
-                        if not has_numeric:
+                        if not has_numeric or _CONTACT_PHONE_HINTS.search(tag_text):
                             return True
     except Exception:
         pass  # fallback to text-based below
 
-    # Strategy 2: Text-based — check if contact phrase appears near
-    # price-zone HTML markers in raw HTML.
-    for pattern in _PRICE_ZONE_PATTERNS:
-        for m in re.finditer(re.escape(pattern), lower):
-            start = max(0, m.start() - 200)
-            end = min(len(lower), m.end() + 500)
-            window = lower[start:end]
-            for phrase in _CONTACT_PHRASES:
-                if phrase in window:
-                    has_price = re.search(
-                        r"\d{1,3}(?:[.,]\d{3}){1,4}", window
-                    )
-                    if not has_price:
-                        return True
-
-    # Strategy 3: Structured data price of 0 or missing = contact
+    # Strategy 2: Structured data price of 0 or missing = contact
     # Some sites set price=0 or price="0" meaning "Liên hệ"
     _zero_patterns = (
         '"price":0', '"price": 0',
@@ -189,6 +330,54 @@ def _is_contact_price(html: str) -> bool:
             return True
 
     return False
+
+
+def _has_primary_numeric_price(html: str) -> bool:
+    """Return True when a primary visible price zone contains a numeric price."""
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:
+        logger.debug("Primary numeric price scan failed", exc_info=True)
+        return False
+
+    for tag in soup.find_all(True):
+        if not isinstance(tag, Tag):
+            continue
+        ident = _ancestor_identity(tag, depth=4)
+        if not _PRIMARY_PRICE_HINTS_RE.search(ident):
+            continue
+        if _NON_PRIMARY_PRICE_CONTEXT_RE.search(ident):
+            continue
+        if _tag_text_or_price_attr(tag):
+            return True
+    return False
+
+
+def _ancestor_identity(tag: Tag, *, depth: int) -> str:
+    parts: list[str] = []
+    current: Tag | None = tag
+    current_depth = 0
+    while current and getattr(current, "name", None) and current_depth < depth:
+        parts.append(_tag_identity(current))
+        current = current.parent if hasattr(current, "parent") else None
+        current_depth += 1
+    return " ".join(parts)
+
+
+def _tag_text_or_price_attr(tag: Tag) -> str | None:
+    for attr in ("data-price", "content", "value"):
+        raw = tag.get(attr)
+        if raw:
+            parsed = clean_price_value(raw)
+            if parsed and parsed.isdigit() and int(parsed) >= _MIN_CREDIBLE_PRICE:
+                return parsed
+
+    text = tag.get_text(" ", strip=True)
+    for match in _PRICE_TEXT_RE.finditer(text):
+        parsed = clean_price_value(match.group(0))
+        if parsed and parsed.isdigit() and int(parsed) >= _MIN_CREDIBLE_PRICE:
+            return parsed
+    return None
 
 
 # ------------------------------------------------------------------
@@ -219,6 +408,10 @@ def _validate_price(price: str, html: str, *, url: str = "") -> str | None:
             price, _MIN_CREDIBLE_PRICE, url,
         )
         return None
+
+    if _is_contact_price(html):
+        logger.info("extract_pipeline: visible contact-price overrides %s, url=%s", price, url)
+        return "Liên hệ"
 
     return price
 
@@ -340,7 +533,7 @@ def _extract_from_schema_item(item: Any) -> str | None:
     # Also check flat microdata properties
     props = item.get("properties", {})
     if isinstance(props, dict):
-        for key in ("price", "lowPrice", "highPrice"):
+        for key in ("lowPrice", "price", "highPrice"):
             raw = props.get(key)
             if isinstance(raw, list):
                 raw = raw[0] if raw else None

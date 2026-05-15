@@ -1,6 +1,6 @@
 import pytest
 
-from price_crawler.input_parser import normalize_domain, parse_domains, parse_keywords
+from price_crawler.core.input_parser import normalize_domain, parse_domains, parse_keywords
 
 
 def test_parse_keywords_keeps_distinct_variants_and_removes_exact_duplicates():
