@@ -959,10 +959,10 @@ network conditions.
 
 ## Phase 10: Visualization
 
-Status: first pass implemented. The run history sidebar now exposes a
-`Tổng quan` popup with run metrics, domain coverage, and selected-keyword price
-spread using existing SQLite result data and Tk widgets. No chart dependency was
-added.
+Status: revised for non-technical users. The run history sidebar now exposes a
+`Biểu đồ giá` popup with a simple selected-keyword price chart and price table
+using existing SQLite result data and Tk widgets. Technical run metrics are not
+shown in the user-facing popup.
 
 ### Goal
 

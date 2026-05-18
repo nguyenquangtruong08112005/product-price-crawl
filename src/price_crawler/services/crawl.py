@@ -100,7 +100,11 @@ async def run_crawl_job(
 
     del output_path  # Excel export is user-triggered from the UI, not during crawl.
     result_store = CrawlResultStore()
-    run_id = result_store.create_run(total_keywords=len(keywords))
+    run_id = result_store.create_run(
+        total_keywords=len(keywords),
+        mode="domain" if domains else "open_search",
+        domain_count=len(domains),
+    )
     _add_run_event(
         result_store,
         run_id,

@@ -87,9 +87,10 @@ uses this for 100+ keyword batches or 500+ keyword/domain search operations. The
 summary shows crawl mode, target website count, candidate cap, effective keyword
 concurrency, and a rough upper-bound volume estimate.
 
-Loaded runs can be visualized from the run history sidebar. The first-pass
-visualization uses existing Tk widgets and SQLite result data: overview metrics,
-domain coverage, and selected-keyword price spread.
+Loaded runs can be visualized from the run history sidebar. The user-facing
+visualization uses existing Tk widgets and SQLite result data: a simple price
+bar chart plus a price table for the selected keyword row. Technical run metrics
+are intentionally not shown in this popup.
 
 ## Search Provider Chain
 

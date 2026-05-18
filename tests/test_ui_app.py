@@ -119,10 +119,10 @@ def test_large_input_preflight_message_for_open_search():
     )
 
     assert "2.000 keyword" in message
-    assert "Open search" in message
-    assert "Mục tiêu 5 website/keyword" in message
-    assert "Tối đa 15 candidate/provider" in message
-    assert "Keyword song song: 1" in message
+    assert "Tự tìm website" in message
+    assert "Mục tiêu 5 website/từ khóa" in message
+    assert "Tối đa 15 trang thử cho mỗi từ khóa" in message
+    assert "Số từ khóa chạy cùng lúc: 1" in message
     assert "30.000+ trang" in message
 
 
@@ -136,5 +136,5 @@ def test_large_input_preflight_message_for_domain_mode():
     )
 
     assert "2.000 keyword" in message
-    assert "Domain mode với 5 website" in message
+    assert "Dò trong 5 website đã nhập" in message
     assert "10.000 lượt tìm" in message

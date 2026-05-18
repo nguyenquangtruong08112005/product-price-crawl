@@ -104,17 +104,20 @@ Open search mode:
 
 ### `ui/`
 
-- `app.py`: CustomTkinter UI with a flat top toolbar, keyword/domain inputs,
-  live result table, copy/export/open-Excel buttons, logs panel, and resource usage
-  display. The crawl job runs in a separate `multiprocessing.Process`; Tk only
+- `app.py`: CustomTkinter UI with a flat top toolbar, keyword/website inputs,
+  live result table, copy/export/open-Excel buttons, run history, filtering by
+  search text and website, and user-triggered technical log/performance popups.
+  The crawl job runs in a separate `multiprocessing.Process`; Tk only
   drains log/result events from a queue so heavy parsing/browser work does not
   freeze the UI event loop. The main result grid is a domain summary: one domain
   owns one URL/price column pair, with `(+N)` showing extra products on that
   domain. Double-clicking a domain URL/price cell opens the detail popup for all
   products found under that keyword/domain. `F2`/`Enter` edits cells, `Delete`
   clears the active cell, `Ctrl+click` opens a source URL, and the detail popup
-  can promote a selected product row as the summary price. Large inputs show a
-  preflight confirmation before the worker process starts.
+  can promote a selected product row as the summary price. Open-search runs show
+  generic `Website 1..N` columns, while domain runs use the entered website names
+  as column titles. Large inputs show a preflight confirmation before the worker
+  process starts.
 - `resources.py`: optional `psutil`-backed app/browser CPU and RAM monitor.
 
 ### `services/`

@@ -155,9 +155,9 @@ Default Excel export path:
 output/prices.xlsx
 ```
 
-The run history sidebar includes a `Tổng quan` view for the selected run. It
-shows keyword completion, priced/not-found/error counts, domain coverage, and a
-price spread table for the selected keyword row.
+The run history sidebar includes a `Biểu đồ giá` view for the selected run. It
+shows a simple price chart and price table for the selected keyword row, without
+technical crawl metrics.
 
 Excel export now contains two sheets.
 

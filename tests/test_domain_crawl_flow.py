@@ -104,8 +104,9 @@ def test_run_crawl_job_does_not_write_excel_during_crawl(monkeypatch, tmp_path):
             return None
 
     class FakeResultStore:
-        def create_run(self, *, total_keywords):
+        def create_run(self, *, total_keywords, **kwargs):
             captured["total_keywords"] = total_keywords
+            captured["run_meta"] = kwargs
             return 123
 
         def finish_run(self, run_id, *, status="completed"):
@@ -136,6 +137,8 @@ def test_run_crawl_job_does_not_write_excel_during_crawl(monkeypatch, tmp_path):
     )
 
     assert captured["total_keywords"] == 1
+    assert captured["run_meta"]["mode"] == "open_search"
+    assert captured["run_meta"]["domain_count"] == 0
     assert captured["run_id"] == 123
     assert captured["status"] == "completed"
     assert captured["store_closed"] is True

@@ -5,6 +5,7 @@ import logging
 import multiprocessing as mp
 import os
 import queue
+import tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
 from datetime import datetime
@@ -78,15 +79,6 @@ WORKER_EVENT_ACTIVITY = "activity"
 WORKER_EVENT_RESULT = "result"
 WORKER_EVENT_DONE = "done"
 WORKER_EVENT_ERROR = "error"
-STATUS_FILTERS = {
-    "Tất cả": "all",
-    "Có giá": "has_price",
-    "Không tìm thấy": "not_found",
-    "Bị chặn": "blocked",
-    "Lỗi": "error",
-    "Liên hệ": "contact",
-    "Outlier/cảnh báo": "warning",
-}
 PAGE_SIZE_OPTIONS = ["50", "100", "200", "500"]
 EXPORT_FOLDER_SETTING = "export_folder"
 AUTO_OPEN_EXPORT_SETTING = "export_auto_open"
@@ -208,7 +200,7 @@ def _large_input_preflight_message(
         total_requests = keyword_count * domain_count
         lines.extend(
             [
-                f"- Domain mode với {domain_count} website",
+                f"- Dò trong {domain_count} website đã nhập",
                 f"- Khoảng {total_requests:,} lượt tìm trên website".replace(",", "."),
                 "",
                 "Khuyến nghị: chia batch nhỏ nếu website dễ chặn hoặc cần kiểm tra thủ công.",
@@ -218,13 +210,13 @@ def _large_input_preflight_message(
         max_pages = keyword_count * max(target_results, candidate_limit)
         lines.extend(
             [
-                "- Open search",
-                f"- Mục tiêu {target_results} website/keyword",
-                f"- Tối đa {candidate_limit} candidate/provider",
-                f"- Keyword song song: {keyword_concurrency}",
+                "- Tự tìm website",
+                f"- Mục tiêu {target_results} website/từ khóa",
+                f"- Tối đa {candidate_limit} trang thử cho mỗi từ khóa",
+                f"- Số từ khóa chạy cùng lúc: {keyword_concurrency}",
                 "",
                 f"Ước tính tối đa: {max_pages:,}+ trang sản phẩm/listing.".replace(",", "."),
-                "Khuyến nghị: chạy batch 100-300 keyword/lần nếu dùng search public.",
+                "Khuyến nghị: chạy 100-300 từ khóa/lần nếu dùng chế độ tự tìm website.",
             ]
         )
     lines.extend(["", "Bạn muốn bắt đầu batch này?"])
@@ -410,7 +402,7 @@ def _crawl_worker_process(
 class PriceCrawlerApp(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Product Price Crawler")
+        self.title("Công cụ dò giá sản phẩm")
         self.geometry("1500x860")
         self.minsize(1180, 720)
 
@@ -435,6 +427,7 @@ class PriceCrawlerApp(ctk.CTk):
         self._log_line_count = 0
         self._activity_line_count = 0
         self._technical_log_lines: list[str] = []
+        self._technical_log_box: ctk.CTkTextbox | None = None
         self._job_finished_seen = False
         self._active_table_cell: tuple[str, str] | None = None
 
@@ -454,7 +447,7 @@ class PriceCrawlerApp(ctk.CTk):
 
         self._load_latest_results()
         self.log(f"Log file: {log_file_path()}")
-        self.log("Sẵn sàng. Nhập từ khóa, domain tùy chọn, rồi bấm Kiểm tra top 5.")
+        self.log("Sẵn sàng. Nhập từ khóa, domain tùy chọn, rồi bấm Chạy.")
         self.after(1000, self._refresh_resources)
         self.after(200, self._drain_worker_events)
 
@@ -510,10 +503,10 @@ class PriceCrawlerApp(ctk.CTk):
         panel.grid_columnconfigure(0, weight=3)
         panel.grid_columnconfigure(1, weight=2)
 
-        ctk.CTkLabel(panel, text="Từ khóa (mỗi dòng 1 keyword)").grid(
+        ctk.CTkLabel(panel, text="Từ khóa (mỗi dòng 1 từ khóa)").grid(
             row=0, column=0, sticky="w", padx=14, pady=(12, 4)
         )
-        ctk.CTkLabel(panel, text="Domain tùy chọn (mỗi dòng 1 domain)").grid(
+        ctk.CTkLabel(panel, text="Website tùy chọn (mỗi dòng 1 website)").grid(
             row=0, column=1, sticky="w", padx=14, pady=(12, 4)
         )
 
@@ -530,22 +523,22 @@ class PriceCrawlerApp(ctk.CTk):
 
         self.run_button = ctk.CTkButton(
             actions,
-            text="Kiểm tra top 5",
-            width=160,
+            text="Chạy",
+            width=130,
             command=self.start_job,
         )
         self.run_button.grid(row=0, column=0, padx=(0, 8))
 
-        ctk.CTkButton(actions, text="Copy All", width=96, command=self.copy_all).grid(
+        ctk.CTkButton(actions, text="Sao chép", width=96, command=self.copy_all).grid(
             row=0, column=1, sticky="e", padx=(8, 0)
         )
         ctk.CTkButton(actions, text="Xuất Excel", width=104, command=self.export_excel).grid(
             row=0, column=2, padx=(8, 0)
         )
-        ctk.CTkButton(actions, text="Xuất khác...", width=104, command=self.export_excel_as).grid(
+        ctk.CTkButton(actions, text="Lưu thành...", width=104, command=self.export_excel_as).grid(
             row=0, column=3, padx=(8, 0)
         )
-        ctk.CTkButton(actions, text="Mở file", width=84, command=self.open_export_file).grid(
+        ctk.CTkButton(actions, text="Mở Excel", width=92, command=self.open_export_file).grid(
             row=0, column=4, padx=(8, 0)
         )
         ctk.CTkButton(actions, text="Mở thư mục", width=96, command=self.open_export_folder).grid(
@@ -646,54 +639,28 @@ class PriceCrawlerApp(ctk.CTk):
             width=86,
         ).grid(row=0, column=5)
 
-        self.status_label = ctk.CTkLabel(footer, text="Trạng thái: sẵn sàng", anchor="w")
-        self.status_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(4, 0))
+        self.status_label = ctk.CTkLabel(footer, text="Sẵn sàng", anchor="w")
+        self.status_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(4, 8))
 
-        performance_row = ctk.CTkFrame(footer, fg_color="transparent")
-        performance_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 0))
-        performance_row.grid_columnconfigure(0, weight=1)
-        self.resource_label = ctk.CTkLabel(
-            performance_row,
-            text="Hiệu năng: đang đo...",
-            anchor="w",
-        )
-        self.resource_label.grid(row=0, column=0, sticky="ew")
+        tool_row = ctk.CTkFrame(footer, fg_color="transparent")
+        tool_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        tool_row.grid_columnconfigure(0, weight=1)
         ctk.CTkButton(
-            performance_row,
-            text="Chi tiết hiệu năng",
-            width=128,
-            fg_color="#666666",
-            hover_color="#555555",
-            command=self.show_performance_details,
-        ).grid(row=0, column=1, sticky="e")
-
-        activity_header = ctk.CTkFrame(footer, fg_color="transparent")
-        activity_header.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 0))
-        activity_header.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
-            activity_header,
-            text="Hoạt động",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(
-            activity_header,
-            text="Mở log kỹ thuật",
-            width=120,
+            tool_row,
+            text="Log kỹ thuật",
+            width=110,
             fg_color="#666666",
             hover_color="#555555",
             command=self.show_technical_log,
-        ).grid(row=0, column=1, padx=(8, 0))
+        ).grid(row=0, column=1, sticky="e")
         ctk.CTkButton(
-            activity_header,
-            text="Mở thư mục logs",
-            width=120,
+            tool_row,
+            text="Hiệu năng",
+            width=96,
             fg_color="#666666",
             hover_color="#555555",
-            command=self.open_logs_folder,
+            command=self.show_performance_details,
         ).grid(row=0, column=2, padx=(8, 0))
-
-        self.activity_box = ctk.CTkTextbox(footer, height=92, wrap="word")
-        self.activity_box.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 12))
 
     def _build_run_history_sidebar(self) -> None:
         sidebar = ctk.CTkFrame(self, width=270)
@@ -704,7 +671,7 @@ class PriceCrawlerApp(ctk.CTk):
 
         ctk.CTkLabel(
             sidebar,
-            text="Phiên crawl",
+            text="Phiên đã chạy",
             font=ctk.CTkFont(size=16, weight="bold"),
         ).grid(row=0, column=0, sticky="w", padx=12, pady=(12, 6))
 
@@ -719,7 +686,7 @@ class PriceCrawlerApp(ctk.CTk):
         actions = ctk.CTkFrame(sidebar, fg_color="transparent")
         actions.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
         actions.grid_columnconfigure((0, 1), weight=1)
-        ctk.CTkButton(actions, text="Tải phiên", command=self.load_selected_run).grid(
+        ctk.CTkButton(actions, text="Xem phiên", command=self.load_selected_run).grid(
             row=0, column=0, sticky="ew", padx=(0, 4)
         )
         ctk.CTkButton(
@@ -731,7 +698,7 @@ class PriceCrawlerApp(ctk.CTk):
         ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         ctk.CTkButton(
             actions,
-            text="Tổng quan",
+            text="Biểu đồ giá",
             fg_color="#2563EB",
             hover_color="#1D4ED8",
             command=self.show_run_overview,
@@ -785,20 +752,14 @@ class PriceCrawlerApp(ctk.CTk):
         panel = ctk.CTkFrame(self)
         panel.grid(row=2, column=1, sticky="ew", padx=20, pady=(0, 10))
         panel.grid_columnconfigure(1, weight=2)
-        panel.grid_columnconfigure(5, weight=1)
+        panel.grid_columnconfigure(3, weight=1)
 
         self.filter_search_var = ctk.StringVar()
-        self.filter_status_var = ctk.StringVar(value="Tất cả")
         self.filter_domain_var = ctk.StringVar(value="Tất cả")
-        self.filter_warning_var = ctk.BooleanVar(value=False)
-        self.filter_manual_var = ctk.BooleanVar(value=False)
 
         for var in (
             self.filter_search_var,
-            self.filter_status_var,
             self.filter_domain_var,
-            self.filter_warning_var,
-            self.filter_manual_var,
         ):
             var.trace_add("write", lambda *_args: self.apply_filters(reset_page=True))
 
@@ -806,38 +767,18 @@ class PriceCrawlerApp(ctk.CTk):
         ctk.CTkEntry(
             panel,
             textvariable=self.filter_search_var,
-            placeholder_text="keyword, domain, URL, giá, trạng thái...",
+            placeholder_text="Tìm từ khóa, website, giá hoặc đường dẫn...",
         ).grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=8)
 
-        ctk.CTkLabel(panel, text="Trạng thái").grid(row=0, column=2, padx=(0, 6), pady=8)
-        ctk.CTkOptionMenu(
-            panel,
-            variable=self.filter_status_var,
-            values=list(STATUS_FILTERS),
-            width=140,
-        ).grid(row=0, column=3, padx=(0, 10), pady=8)
-
-        ctk.CTkLabel(panel, text="Domain").grid(row=0, column=4, padx=(0, 6), pady=8)
+        ctk.CTkLabel(panel, text="Website").grid(row=0, column=2, padx=(0, 6), pady=8)
         self.filter_domain_menu = ctk.CTkOptionMenu(
             panel,
             variable=self.filter_domain_var,
             values=["Tất cả"],
             width=160,
         )
-        self.filter_domain_menu.grid(row=0, column=5, sticky="ew", padx=(0, 10), pady=8)
+        self.filter_domain_menu.grid(row=0, column=3, sticky="ew", padx=(0, 10), pady=8)
 
-        ctk.CTkCheckBox(
-            panel,
-            text="Chỉ cảnh báo",
-            variable=self.filter_warning_var,
-            width=110,
-        ).grid(row=0, column=6, padx=(0, 8), pady=8)
-        ctk.CTkCheckBox(
-            panel,
-            text="Chỉ sửa tay",
-            variable=self.filter_manual_var,
-            width=100,
-        ).grid(row=0, column=7, padx=(0, 8), pady=8)
         ctk.CTkButton(
             panel,
             text="Xóa lọc",
@@ -845,7 +786,7 @@ class PriceCrawlerApp(ctk.CTk):
             fg_color="#666666",
             hover_color="#555555",
             command=self.clear_filters,
-        ).grid(row=0, column=8, padx=(0, 12), pady=8)
+        ).grid(row=0, column=4, padx=(0, 12), pady=8)
 
     def start_job(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -1107,8 +1048,8 @@ class PriceCrawlerApp(ctk.CTk):
     def _show_settings(self) -> None:
         popup = ctk.CTkToplevel(self)
         popup.title("Cài đặt")
-        popup.geometry("680x640")
-        popup.minsize(620, 560)
+        popup.geometry("660x600")
+        popup.minsize(600, 540)
         popup.transient(self)
         popup.grab_set()
         popup.grid_columnconfigure(1, weight=1)
@@ -1144,17 +1085,17 @@ class PriceCrawlerApp(ctk.CTk):
 
         ctk.CTkLabel(
             popup,
-            text="Cài đặt crawl và kiểm tra giá",
+            text="Cài đặt dò giá",
             font=ctk.CTkFont(size=16, weight="bold"),
         ).grid(row=0, column=0, columnspan=2, sticky="w", padx=20, pady=(18, 4))
         ctk.CTkLabel(
             popup,
-            text="Các giá trị này áp dụng cho lần chạy mới.",
+            text="Các mục này chỉ áp dụng cho lần chạy tiếp theo.",
             text_color="gray60",
             justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
 
-        ctk.CTkLabel(popup, text="Số website cần lấy trong open search:").grid(
+        ctk.CTkLabel(popup, text="Số website muốn lấy cho mỗi từ khóa:").grid(
             row=2, column=0, sticky="w", padx=20, pady=6
         )
         target_var = ctk.StringVar(value=current_target)
@@ -1162,7 +1103,7 @@ class PriceCrawlerApp(ctk.CTk):
             row=2, column=1, sticky="w", padx=20, pady=6
         )
 
-        ctk.CTkLabel(popup, text="Số candidate tối đa mỗi provider:").grid(
+        ctk.CTkLabel(popup, text="Số trang thử tối đa cho mỗi từ khóa:").grid(
             row=3, column=0, sticky="w", padx=20, pady=6
         )
         limit_var = ctk.StringVar(value=current_limit)
@@ -1170,7 +1111,7 @@ class PriceCrawlerApp(ctk.CTk):
             row=3, column=1, sticky="w", padx=20, pady=6
         )
 
-        ctk.CTkLabel(popup, text="Tốc độ cào:").grid(
+        ctk.CTkLabel(popup, text="Tốc độ chạy:").grid(
             row=4, column=0, sticky="w", padx=20, pady=6
         )
         speed_var = ctk.StringVar(value=current_speed)
@@ -1194,7 +1135,7 @@ class PriceCrawlerApp(ctk.CTk):
 
         speed_var.trace_add("write", _refresh_speed_note)
 
-        ctk.CTkLabel(popup, text="Số keyword chạy song song:").grid(
+        ctk.CTkLabel(popup, text="Số từ khóa chạy cùng lúc:").grid(
             row=6, column=0, sticky="w", padx=20, pady=6
         )
         keyword_concurrency_var = ctk.StringVar(value=current_keyword_concurrency)
@@ -1207,15 +1148,15 @@ class PriceCrawlerApp(ctk.CTk):
         ctk.CTkLabel(
             popup,
             text=(
-                "Tự động: batch nhỏ chạy nhanh hơn, batch lớn tự giảm để tránh bị chặn.\n"
-                "Chọn 3-4 với nhiều keyword sẽ tăng khả năng captcha/chặn."
+                "Tự động là lựa chọn khuyến nghị. Chỉ tăng số này khi máy khỏe và mạng ổn.\n"
+                "Chạy quá nhiều từ khóa cùng lúc có thể khiến website yêu cầu xác minh."
             ),
             text_color="gray60",
             font=ctk.CTkFont(size=11),
             justify="left",
         ).grid(row=7, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 6))
 
-        ctk.CTkLabel(popup, text="Ngưỡng dưới outlier:").grid(
+        ctk.CTkLabel(popup, text="Bỏ giá quá thấp so với mặt bằng:").grid(
             row=8, column=0, sticky="w", padx=20, pady=6
         )
         low_var = ctk.StringVar(value=current_low)
@@ -1224,12 +1165,12 @@ class PriceCrawlerApp(ctk.CTk):
         )
         ctk.CTkLabel(
             popup,
-            text="Ví dụ: 0.55 = giá < 55% median thì đánh dấu bất thường",
+            text="Ví dụ: 0.55 nghĩa là giá thấp hơn khoảng một nửa sẽ bị xem là bất thường.",
             text_color="gray60",
             font=ctk.CTkFont(size=11),
         ).grid(row=9, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 4))
 
-        ctk.CTkLabel(popup, text="Ngưỡng trên outlier:").grid(
+        ctk.CTkLabel(popup, text="Bỏ giá quá cao so với mặt bằng:").grid(
             row=10, column=0, sticky="w", padx=20, pady=6
         )
         high_var = ctk.StringVar(value=current_high)
@@ -1238,12 +1179,12 @@ class PriceCrawlerApp(ctk.CTk):
         )
         ctk.CTkLabel(
             popup,
-            text="Ví dụ: 1.75 = giá > 175% median thì đánh dấu bất thường",
+            text="Ví dụ: 1.75 nghĩa là giá cao hơn nhiều so với các website khác.",
             text_color="gray60",
             font=ctk.CTkFont(size=11),
         ).grid(row=11, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
 
-        ctk.CTkLabel(popup, text="Thư mục xuất mặc định:").grid(
+        ctk.CTkLabel(popup, text="Thư mục lưu file Excel:").grid(
             row=12, column=0, sticky="w", padx=20, pady=6
         )
         export_folder_var = ctk.StringVar(value=current_export_folder)
@@ -1256,7 +1197,7 @@ class PriceCrawlerApp(ctk.CTk):
 
         def _choose_export_folder() -> None:
             selected = filedialog.askdirectory(
-                title="Chọn thư mục xuất Excel",
+                title="Chọn thư mục lưu Excel",
                 initialdir=export_folder_var.get() or str(Path.cwd()),
                 parent=popup,
             )
@@ -1290,29 +1231,29 @@ class PriceCrawlerApp(ctk.CTk):
                 low_val = float(low_var.get())
                 high_val = float(high_var.get())
             except ValueError:
-                messagebox.showerror("Lỗi", "Các giá trị số không hợp lệ.", parent=popup)
+                messagebox.showerror("Lỗi", "Vui lòng nhập số hợp lệ.", parent=popup)
                 return
             if not (1 <= target_val <= MAX_TABLE_RESULT_COUNT):
                 messagebox.showerror(
                     "Lỗi",
-                    f"Số website cần lấy phải từ 1 đến {MAX_TABLE_RESULT_COUNT}.",
+                    f"Số website muốn lấy phải từ 1 đến {MAX_TABLE_RESULT_COUNT}.",
                     parent=popup,
                 )
                 return
             if not (target_val <= limit_val <= 50):
                 messagebox.showerror(
                     "Lỗi",
-                    "Candidate tối đa phải >= số website cần lấy và <= 50.",
+                    "Số trang thử phải lớn hơn hoặc bằng số website muốn lấy và không quá 50.",
                     parent=popup,
                 )
                 return
             if not (0.1 <= low_val <= 0.99):
                 messagebox.showerror(
-                    "Lỗi", "Ngưỡng dưới phải từ 0.1 đến 0.99.", parent=popup
+                    "Lỗi", "Mốc giá thấp phải từ 0.1 đến 0.99.", parent=popup
                 )
                 return
             if high_val < 1.01:
-                messagebox.showerror("Lỗi", "Ngưỡng trên phải >= 1.01.", parent=popup)
+                messagebox.showerror("Lỗi", "Mốc giá cao phải từ 1.01 trở lên.", parent=popup)
                 return
 
             s = CrawlResultStore()
@@ -1370,14 +1311,14 @@ class PriceCrawlerApp(ctk.CTk):
 
     def show_help(self) -> None:
         messagebox.showinfo(
-            "Hướng dẫn cài đặt và sử dụng",
-            "1. Nhập mỗi keyword trên một dòng.\n"
-            "2. Để trống Domain nếu muốn tìm top 5 web từ search provider.\n"
-            "3. Nhập Domain nếu muốn crawl trong danh sách domain có sẵn.\n"
-            "4. Bấm Kiểm tra top 5. Kết quả sẽ lưu vào DB nội bộ sau mỗi keyword.\n"
-            "5. Chỉ khi bấm Xuất ra Excel thì app mới tạo file Excel.\n"
-            "6. Copy All copy bảng hiện tại dạng TSV để dán vào spreadsheet.\n\n"
-            "Với batch lớn, nên chạy headless và tắt debug Playwright.",
+            "Hướng dẫn sử dụng",
+            "1. Nhập mỗi mã sản phẩm hoặc từ khóa trên một dòng.\n"
+            "2. Nếu để trống ô website, công cụ sẽ tự tìm 5 website phù hợp.\n"
+            "3. Nếu nhập danh sách website, công cụ chỉ dò giá trong các website đó.\n"
+            "4. Bấm Chạy để bắt đầu. Kết quả được lưu tự động sau từng từ khóa.\n"
+            "5. Bấm Xuất Excel khi muốn tạo file kết quả.\n"
+            "6. Bấm Biểu đồ giá để xem so sánh giá của phiên đang chọn.\n\n"
+            "Với danh sách lớn, nên chia thành nhiều lần chạy nhỏ để tránh bị website chặn.",
         )
 
     def _job_finished(self) -> None:
@@ -1414,7 +1355,7 @@ class PriceCrawlerApp(ctk.CTk):
             price = format_vnd(primary.price)
             if summary.extra_count:
                 price = f"{price} (+{summary.extra_count})"
-            values.extend([primary.url, price])
+            values.extend([result_domain(primary), price])
         while len(values) < 3 + self.table_result_count * 2:
             values.append("")
 
@@ -1492,10 +1433,10 @@ class PriceCrawlerApp(ctk.CTk):
         tree.grid(row=0, column=0, sticky="nsew")
         tree.heading("rank", text="#")
         tree.heading("price", text="Giá")
-        tree.heading("url", text="URL")
-        tree.heading("evidence", text="Evidence")
-        tree.heading("confidence", text="Confidence")
-        tree.heading("warning", text="Warning")
+        tree.heading("url", text="Đường dẫn")
+        tree.heading("evidence", text="Nguồn")
+        tree.heading("confidence", text="Độ tin cậy")
+        tree.heading("warning", text="Ghi chú")
         tree.column("rank", width=48, anchor="center", stretch=False)
         tree.column("price", width=120, anchor="center", stretch=False)
         tree.column("url", width=420, anchor="w", stretch=True)
@@ -1673,7 +1614,7 @@ class PriceCrawlerApp(ctk.CTk):
         ).grid(row=0, column=5, padx=(8, 0))
 
     def _copy_domain_details(self, keyword: str, domain: str, results) -> None:
-        lines = ["Keyword\tDomain\tRank\tURL\tGiá\tEvidence\tConfidence\tWarning"]
+        lines = ["Từ khóa\tWebsite\tSTT\tĐường dẫn\tGiá\tNguồn\tĐộ tin cậy\tGhi chú"]
         for rank, item in enumerate(results, start=1):
             lines.append(
                 "\t".join(
@@ -1701,18 +1642,15 @@ class PriceCrawlerApp(ctk.CTk):
         self.add_activity(activity)
 
     def add_activity(self, message: str) -> None:
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        self.activity_box.insert("end", f"[{timestamp}] {message}\n")
-        self._activity_line_count += 1
-        while self._activity_line_count > MAX_ACTIVITY_LINES:
-            self.activity_box.delete("1.0", "2.0")
-            self._activity_line_count -= 1
-        self.activity_box.see("end")
+        self._remember_technical_log(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
 
     def _remember_technical_log(self, line: str) -> None:
         self._technical_log_lines.append(line)
         if len(self._technical_log_lines) > 500:
             del self._technical_log_lines[: len(self._technical_log_lines) - 500]
+        if self._technical_log_box is not None:
+            self._technical_log_box.insert("end", f"{line}\n")
+            self._technical_log_box.see("end")
 
     def _drain_worker_events(self) -> None:
         messages: list[str] = []
@@ -1772,22 +1710,23 @@ class PriceCrawlerApp(ctk.CTk):
     def _load_run_from_store(self, store: CrawlResultStore, run_id: int) -> None:
         self.active_run_id = run_id
         self.selected_run_id = run_id
-        domains = store.list_domains_for_run(run_id)[: self.table_result_count]
+        summary = store.get_run_summary(run_id)
+        domains = (
+            store.list_domains_for_run(run_id)[: self.table_result_count]
+            if summary is not None and summary.mode == "domain"
+            else []
+        )
         self._configure_table_columns(domains)
-        self._refresh_domain_filter(domains)
+        self._refresh_domain_filter(store.list_domains_for_run(run_id)[: self.table_result_count])
         self._load_run_activity(store, run_id)
         self.page_index = 0
         self.reload_active_run_page(store=store)
 
     def _load_run_activity(self, store: CrawlResultStore, run_id: int) -> None:
-        if not hasattr(self, "activity_box"):
-            return
-        self.activity_box.delete("1.0", "end")
         self._activity_line_count = 0
         for event in store.list_run_events(run_id, limit=MAX_ACTIVITY_LINES):
-            self.activity_box.insert("end", f"[{event.created_at[-8:]}] {event.message}\n")
+            self._remember_technical_log(f"[{event.created_at[-8:]}] {event.message}")
             self._activity_line_count += 1
-        self.activity_box.see("end")
 
     def reload_active_run_page(self, *, store: CrawlResultStore | None = None) -> None:
         if self.active_run_id is None:
@@ -1820,33 +1759,18 @@ class PriceCrawlerApp(ctk.CTk):
         )
 
     def _current_result_query(self) -> ResultQuery:
-        status_label = (
-            self.filter_status_var.get()
-            if hasattr(self, "filter_status_var")
-            else "Tất cả"
-        )
         domain_label = (
             self.filter_domain_var.get()
             if hasattr(self, "filter_domain_var")
             else "Tất cả"
         )
         domain = "" if domain_label == "Tất cả" else domain_label
-        warning_only = (
-            bool(self.filter_warning_var.get())
-            if hasattr(self, "filter_warning_var")
-            else False
-        )
-        manual_only = (
-            bool(self.filter_manual_var.get())
-            if hasattr(self, "filter_manual_var")
-            else False
-        )
         return ResultQuery(
             search=self.filter_search_var.get() if hasattr(self, "filter_search_var") else "",
-            status=STATUS_FILTERS.get(status_label, "all"),
+            status="all",
             domain=domain,
-            warning_only=warning_only,
-            manual_only=manual_only,
+            warning_only=False,
+            manual_only=False,
             sort_key=self.sort_key,
             sort_desc=self.sort_desc,
             limit=self.page_size,
@@ -1869,10 +1793,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def clear_filters(self) -> None:
         self.filter_search_var.set("")
-        self.filter_status_var.set("Tất cả")
         self.filter_domain_var.set("Tất cả")
-        self.filter_warning_var.set(False)
-        self.filter_manual_var.set(False)
         self.page_index = 0
         self.reload_active_run_page()
 
@@ -2013,8 +1934,13 @@ class PriceCrawlerApp(ctk.CTk):
                 messagebox.showwarning("Không thấy phiên", "Phiên này không còn trong DB.")
                 self.refresh_run_history()
                 return
-            overview = store.get_run_overview(run_id)
-            coverage = store.list_domain_coverage(run_id, limit=20)
+            rows = store.load_run(run_id)
+            if selected_row_index is None and rows:
+                selected_row_index = rows[0][0]
+            keyword = next(
+                (result.keyword for index, result in rows if index == selected_row_index),
+                "",
+            )
             price_spread = (
                 store.list_keyword_price_spread(run_id, selected_row_index)
                 if selected_row_index is not None
@@ -2024,120 +1950,57 @@ class PriceCrawlerApp(ctk.CTk):
             store.close()
 
         popup = ctk.CTkToplevel(self)
-        popup.title(f"Tổng quan phiên #{run_id}")
-        popup.geometry("900x680")
-        popup.minsize(760, 560)
+        popup.title(f"Biểu đồ giá phiên #{run_id}")
+        popup.geometry("900x620")
+        popup.minsize(760, 520)
         popup.transient(self)
         popup.grid_columnconfigure(0, weight=1)
+        popup.grid_rowconfigure(1, weight=1)
         popup.grid_rowconfigure(2, weight=1)
-        popup.grid_rowconfigure(4, weight=1)
 
         title = summary.name or f"Phiên #{run_id}"
         ctk.CTkLabel(
             popup,
-            text=title,
+            text=f"Biểu đồ giá - {title}",
             font=ctk.CTkFont(size=18, weight="bold"),
         ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 6))
 
-        metric_frame = ctk.CTkFrame(popup)
-        metric_frame.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 12))
-        for col in range(4):
-            metric_frame.grid_columnconfigure(col, weight=1)
-        metrics = [
-            ("Keyword", f"{overview.completed_keywords}/{overview.total_keywords}"),
-            ("Có giá", str(overview.priced_results)),
-            ("Không thấy", str(overview.not_found_results)),
-            ("Chặn/lỗi", str(overview.blocked_error_results)),
-            ("Outlier", str(overview.outlier_results)),
-            ("Domain", str(overview.domain_count)),
-            ("Chế độ", summary.mode or "không rõ"),
-            ("Trạng thái", summary.status),
-        ]
-        for idx, (label, value) in enumerate(metrics):
-            card = ctk.CTkFrame(metric_frame)
-            card.grid(row=idx // 4, column=idx % 4, sticky="ew", padx=6, pady=6)
-            ctk.CTkLabel(card, text=label, text_color="gray60").grid(
-                row=0, column=0, sticky="w", padx=10, pady=(8, 0)
-            )
-            ctk.CTkLabel(card, text=value, font=ctk.CTkFont(size=16, weight="bold")).grid(
-                row=1, column=0, sticky="w", padx=10, pady=(0, 8)
-            )
-
-        ctk.CTkLabel(
-            popup,
-            text="Domain coverage",
-            font=ctk.CTkFont(size=14, weight="bold"),
-        ).grid(row=2, column=0, sticky="nw", padx=18, pady=(0, 0))
-        domain_frame = ctk.CTkFrame(popup)
-        domain_frame.grid(row=2, column=0, sticky="nsew", padx=18, pady=(26, 12))
-        domain_frame.grid_columnconfigure(0, weight=1)
-        domain_frame.grid_rowconfigure(0, weight=1)
-        domain_tree = ttk.Treeview(
-            domain_frame,
-            columns=("domain", "priced", "confidence", "blocked", "warning"),
-            show="headings",
-            height=7,
-        )
-        domain_tree.grid(row=0, column=0, sticky="nsew")
-        for column, label, width in (
-            ("domain", "Domain", 240),
-            ("priced", "Có giá", 70),
-            ("confidence", "Tin cậy TB", 90),
-            ("blocked", "Chặn/lỗi", 70),
-            ("warning", "Cảnh báo", 70),
-        ):
-            domain_tree.heading(column, text=label)
-            domain_tree.column(column, width=width, anchor="center")
-        for item in coverage:
-            domain_tree.insert(
-                "",
-                "end",
-                values=(
-                    item.domain,
-                    item.priced_count,
-                    f"{item.avg_confidence:.2f}" if item.avg_confidence else "",
-                    item.blocked_error_count,
-                    item.warning_count,
-                ),
-            )
-        domain_scroll = ttk.Scrollbar(domain_frame, orient="vertical", command=domain_tree.yview)
-        domain_scroll.grid(row=0, column=1, sticky="ns")
-        domain_tree.configure(yscrollcommand=domain_scroll.set)
-
-        spread_title = (
-            f"Price spread cho dòng {selected_row_index}"
-            if selected_row_index is not None
-            else "Price spread"
-        )
-        ctk.CTkLabel(
-            popup,
-            text=spread_title,
-            font=ctk.CTkFont(size=14, weight="bold"),
-        ).grid(row=3, column=0, sticky="w", padx=18, pady=(0, 4))
-        spread_frame = ctk.CTkFrame(popup)
-        spread_frame.grid(row=4, column=0, sticky="nsew", padx=18, pady=(0, 16))
-        spread_frame.grid_columnconfigure(0, weight=1)
-        spread_frame.grid_rowconfigure(0, weight=1)
         if not price_spread:
             ctk.CTkLabel(
-                spread_frame,
-                text="Chọn một dòng keyword trong bảng rồi mở Tổng quan để xem spread giá.",
+                popup,
+                text="Phiên này chưa có dữ liệu giá để vẽ biểu đồ.",
                 text_color="gray60",
-            ).grid(row=0, column=0, sticky="w", padx=12, pady=12)
+            ).grid(row=1, column=0, sticky="w", padx=18, pady=18)
             return
+
+        chart_frame = ctk.CTkFrame(popup)
+        chart_frame.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 12))
+        chart_frame.grid_columnconfigure(0, weight=1)
+        chart_frame.grid_rowconfigure(1, weight=1)
+        ctk.CTkLabel(
+            chart_frame,
+            text=f"Từ khóa: {keyword or selected_row_index}",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        canvas = tk.Canvas(chart_frame, height=230, bg="#f8f8f8", highlightthickness=0)
+        canvas.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self._draw_price_chart(canvas, price_spread)
+
+        spread_frame = ctk.CTkFrame(popup)
+        spread_frame.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 16))
+        spread_frame.grid_columnconfigure(0, weight=1)
+        spread_frame.grid_rowconfigure(0, weight=1)
         spread_tree = ttk.Treeview(
             spread_frame,
-            columns=("domain", "price", "confidence", "warning", "url"),
+            columns=("domain", "price", "url"),
             show="headings",
             height=7,
         )
         spread_tree.grid(row=0, column=0, sticky="nsew")
         for column, label, width in (
-            ("domain", "Domain", 160),
+            ("domain", "Website", 180),
             ("price", "Giá", 110),
-            ("confidence", "Tin cậy", 70),
-            ("warning", "Cảnh báo", 120),
-            ("url", "URL", 360),
+            ("url", "Đường dẫn", 520),
         ):
             spread_tree.heading(column, text=label)
             spread_tree.column(column, width=width, anchor="w")
@@ -2150,14 +2013,47 @@ class PriceCrawlerApp(ctk.CTk):
                     format_vnd(str(item.numeric_price))
                     if item.numeric_price is not None
                     else item.price,
-                    f"{item.confidence:.2f}" if item.confidence else "",
-                    item.warning,
                     item.url,
                 ),
             )
         spread_scroll = ttk.Scrollbar(spread_frame, orient="vertical", command=spread_tree.yview)
         spread_scroll.grid(row=0, column=1, sticky="ns")
         spread_tree.configure(yscrollcommand=spread_scroll.set)
+
+    def _draw_price_chart(self, canvas: tk.Canvas, rows) -> None:
+        priced = [row for row in rows if row.numeric_price is not None]
+        canvas.delete("all")
+        if not priced:
+            canvas.create_text(
+                20,
+                24,
+                anchor="w",
+                text="Chưa có giá số để vẽ biểu đồ.",
+                fill="#666666",
+            )
+            return
+        max_price = max(row.numeric_price or 0 for row in priced) or 1
+        width = max(canvas.winfo_width(), 760)
+        left = 150
+        right_padding = 120
+        bar_max_width = max(120, width - left - right_padding)
+        row_height = 34
+        top = 26
+        palette = ["#2563EB", "#16A34A", "#F59E0B", "#DC2626", "#7C3AED", "#0891B2"]
+        for idx, row in enumerate(priced[:10]):
+            y = top + idx * row_height
+            price = row.numeric_price or 0
+            bar_width = max(12, int(bar_max_width * price / max_price))
+            color = palette[idx % len(palette)]
+            canvas.create_text(12, y + 10, anchor="w", text=row.domain, fill="#111111")
+            canvas.create_rectangle(left, y, left + bar_width, y + 20, fill=color, width=0)
+            canvas.create_text(
+                left + bar_width + 8,
+                y + 10,
+                anchor="w",
+                text=format_vnd(str(price)),
+                fill="#111111",
+            )
 
     def rename_selected_run(self) -> None:
         run_id = self.selected_run_id
@@ -2251,6 +2147,9 @@ class PriceCrawlerApp(ctk.CTk):
         self._technical_log_lines.extend(lines)
         if len(self._technical_log_lines) > 500:
             del self._technical_log_lines[: len(self._technical_log_lines) - 500]
+        if self._technical_log_box is not None:
+            self._technical_log_box.insert("end", "\n".join(lines) + "\n")
+            self._technical_log_box.see("end")
 
     def show_technical_log(self) -> None:
         popup = ctk.CTkToplevel(self)
@@ -2262,25 +2161,23 @@ class PriceCrawlerApp(ctk.CTk):
         popup.grid_rowconfigure(0, weight=1)
         box = ctk.CTkTextbox(popup, wrap="word")
         box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        self._technical_log_box = box
+
+        def _on_close() -> None:
+            if self._technical_log_box is box:
+                self._technical_log_box = None
+            popup.destroy()
+
+        popup.protocol("WM_DELETE_WINDOW", _on_close)
         lines = list(self._technical_log_lines)
         if not lines:
             lines = [f"File log: {log_file_path()}"]
         box.insert("end", "\n".join(lines))
         box.see("end")
 
-    def open_logs_folder(self) -> None:
-        folder = log_file_path().parent
-        try:
-            _open_file(str(folder))
-            self.add_activity(f"Đã mở thư mục logs: {folder}")
-        except Exception as exc:
-            logger.exception("Could not open logs folder")
-            messagebox.showerror("Không mở được thư mục logs", str(exc))
-
     def _refresh_resources(self) -> None:
         snapshot = self.resource_monitor.sample()
         self._last_resource_snapshot = snapshot
-        self.resource_label.configure(text=f"Hiệu năng: {resource_user_status(snapshot)}")
         self.after(1000, self._refresh_resources)
 
     def show_performance_details(self) -> None:
@@ -2311,7 +2208,7 @@ class PriceCrawlerApp(ctk.CTk):
     def _configure_table_columns(self, domains: list[str]) -> None:
         self.table_domains = domains[:self.table_result_count]
         labels = self.table_domains or [
-            f"Domain {idx}" for idx in range(1, self.table_result_count + 1)
+            f"Website {idx}" for idx in range(1, self.table_result_count + 1)
         ]
         columns = ["stt", "keyword", "time"]
         for idx in range(1, self.table_result_count + 1):
@@ -2322,11 +2219,11 @@ class PriceCrawlerApp(ctk.CTk):
         self.table.heading("keyword", text="Từ khóa")
         self.table.heading("time", text="Thời gian")
         self.table.column("stt", width=58, anchor="center", stretch=False)
-        self.table.column("keyword", width=180, anchor="w", stretch=False)
-        self.table.column("time", width=130, anchor="center", stretch=False)
+        self.table.column("keyword", width=150, anchor="w", stretch=False)
+        self.table.column("time", width=135, anchor="center", stretch=False)
 
         for idx in range(1, self.table_result_count + 1):
-            label = labels[idx - 1] if idx <= len(labels) else f"Domain {idx}"
+            label = labels[idx - 1] if idx <= len(labels) else f"Website {idx}"
             self.table.heading(
                 f"web{idx}",
                 text=label,
@@ -2334,11 +2231,11 @@ class PriceCrawlerApp(ctk.CTk):
             )
             self.table.heading(
                 f"price{idx}",
-                text=f"Giá {label}",
+                text=f"Giá {idx}" if not self.table_domains else "Giá",
                 command=lambda i=idx: self.sort_by(f"price{i}"),
             )
-            self.table.column(f"web{idx}", width=300, anchor="w", stretch=True)
-            self.table.column(f"price{idx}", width=130, anchor="center", stretch=False)
+            self.table.column(f"web{idx}", width=150, anchor="w", stretch=True)
+            self.table.column(f"price{idx}", width=110, anchor="center", stretch=False)
         self._autosize_table_columns()
 
     def remember_table_cell(self, event) -> None:
@@ -2542,7 +2439,7 @@ class PriceCrawlerApp(ctk.CTk):
             self.log(f"Đã mở link: {url}")
 
     def _autosize_table_columns(self) -> None:
-        self._autosize_tree_columns(self.table, max_width=520)
+        self._autosize_tree_columns(self.table, max_width=220)
 
     def _autosize_tree_columns(self, tree: ttk.Treeview, *, max_width: int = 620) -> None:
         font = tkfont.nametofont("TkDefaultFont")
