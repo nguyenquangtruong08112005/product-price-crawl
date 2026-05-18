@@ -77,6 +77,8 @@ STATUS_FILTERS = {
     "Outlier/cảnh báo": "warning",
 }
 PAGE_SIZE_OPTIONS = ["50", "100", "200", "500"]
+EXPORT_FOLDER_SETTING = "export_folder"
+AUTO_OPEN_EXPORT_SETTING = "export_auto_open"
 
 
 def _domain_slot_index_from_column(
@@ -150,6 +152,26 @@ def _open_file(path: str) -> None:
         os.startfile(path)  # type: ignore[attr-defined]
         return
     webbrowser.open(Path(path).resolve().as_uri())
+
+
+def _default_export_folder(settings: dict[str, str] | None = None) -> Path:
+    settings = settings or {}
+    configured = settings.get(EXPORT_FOLDER_SETTING, "").strip()
+    if configured:
+        return Path(configured)
+    return Path.cwd() / "output"
+
+
+def _default_export_path(
+    *,
+    run_id: int | None,
+    export_folder: str | Path | None = None,
+    now: datetime | None = None,
+) -> Path:
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M")
+    run_part = str(run_id) if run_id is not None else "view"
+    folder = Path(export_folder) if export_folder is not None else Path.cwd() / "output"
+    return folder / f"prices_{run_part}_{stamp}.xlsx"
 
 
 def _safe_put_worker_event(
@@ -287,6 +309,7 @@ class PriceCrawlerApp(ctk.CTk):
         self.sort_desc = False
         self._loading_from_store = False
         self._suppress_result_persist = False
+        self.last_export_path = ""
         self.table_result_count = self._load_table_result_count_setting()
         self.resource_monitor = ResourceMonitor()
         self.worker_event_queue: mp.Queue | None = None
@@ -392,18 +415,19 @@ class PriceCrawlerApp(ctk.CTk):
         )
         self.run_button.grid(row=0, column=0, padx=(0, 8))
 
-        self.output_path = ctk.StringVar(value=str(Path.cwd() / "output" / "prices.xlsx"))
-        ctk.CTkEntry(actions, textvariable=self.output_path).grid(row=0, column=1, sticky="ew")
-        ctk.CTkButton(actions, text="Chọn file", width=88, command=self.choose_output).grid(
+        ctk.CTkButton(actions, text="Copy All", width=96, command=self.copy_all).grid(
+            row=0, column=1, sticky="e", padx=(8, 0)
+        )
+        ctk.CTkButton(actions, text="Xuất Excel", width=104, command=self.export_excel).grid(
             row=0, column=2, padx=(8, 0)
         )
-        ctk.CTkButton(actions, text="Copy All", width=96, command=self.copy_all).grid(
+        ctk.CTkButton(actions, text="Xuất khác...", width=104, command=self.export_excel_as).grid(
             row=0, column=3, padx=(8, 0)
         )
-        ctk.CTkButton(actions, text="Xuất ra Excel", width=116, command=self.export_excel).grid(
+        ctk.CTkButton(actions, text="Mở file", width=84, command=self.open_export_file).grid(
             row=0, column=4, padx=(8, 0)
         )
-        ctk.CTkButton(actions, text="Mở Excel", width=90, command=self.open_export_file).grid(
+        ctk.CTkButton(actions, text="Mở thư mục", width=96, command=self.open_export_folder).grid(
             row=0, column=5, padx=(8, 0)
         )
         self.stop_button = ctk.CTkButton(
@@ -655,15 +679,6 @@ class PriceCrawlerApp(ctk.CTk):
             command=self.clear_filters,
         ).grid(row=0, column=8, padx=(0, 12), pady=8)
 
-    def choose_output(self) -> None:
-        selected = filedialog.asksaveasfilename(
-            title="Chọn file Excel",
-            defaultextension=".xlsx",
-            filetypes=[("Excel workbook", "*.xlsx")],
-        )
-        if selected:
-            self.output_path.set(selected)
-
     def start_job(self) -> None:
         if self.worker and self.worker.is_alive():
             return
@@ -692,7 +707,7 @@ class PriceCrawlerApp(ctk.CTk):
             args=(
                 keywords,
                 domains,
-                self.output_path.get(),
+                "",
                 self.worker_event_queue,
                 self.stop_event,
             ),
@@ -717,38 +732,80 @@ class PriceCrawlerApp(ctk.CTk):
         self.log("Đã copy toàn bộ bảng vào clipboard.")
 
     def export_excel(self) -> None:
-        if not self.results:
-            messagebox.showinfo("Chưa có dữ liệu", "Chưa có kết quả để xuất Excel.")
-            return
+        path = self._next_export_path()
+        self._export_to_path(path, filtered_only=False)
 
+    def export_excel_as(self) -> None:
+        initial = self._next_export_path()
         selected = filedialog.asksaveasfilename(
-            title="Xuất ra Excel",
+            title="Xuất Excel với tên khác",
             defaultextension=".xlsx",
-            initialfile=Path(self.output_path.get()).name,
+            initialdir=str(initial.parent),
+            initialfile=initial.name,
             filetypes=[("Excel workbook", "*.xlsx")],
         )
         if not selected:
             return
+        self._export_to_path(Path(selected), filtered_only=False)
 
+    def _export_to_path(self, path: str | Path, *, filtered_only: bool = False) -> None:
+        rows = self._rows_for_export(filtered_only=filtered_only)
+        if not rows:
+            messagebox.showinfo("Chưa có dữ liệu", "Chưa có kết quả để xuất Excel.")
+            return
+        path = Path(path)
         writer = ExcelWriter(
-            selected,
+            path,
             max_results_per_keyword=self.table_result_count,
             summary_domains=self.table_domains,
         )
-        for index in sorted(self.results):
-            writer.append_keyword_result(index, self.results[index])
-        self.output_path.set(selected)
-        self.log(f"Đã xuất Excel: {selected}")
-        if messagebox.askyesno(
-            "Xuất Excel",
-            f"Đã xuất file:\n{selected}\n\nMở file này ngay?",
-        ):
+        for index, result in rows:
+            writer.append_keyword_result(index, result)
+        self.last_export_path = str(path)
+        self._save_export_state(path)
+        self.log(f"Đã xuất: {path}")
+        self.status_label.configure(text=f"Trạng thái: đã xuất Excel {path.name}")
+        if self._export_auto_open_enabled():
             self.open_export_file()
 
+    def _rows_for_export(self, *, filtered_only: bool = False) -> list[tuple[int, KeywordResult]]:
+        if self.active_run_id is None:
+            return [(index, self.results[index]) for index in sorted(self.results)]
+        store = CrawlResultStore()
+        try:
+            if filtered_only:
+                query = self._current_result_query()
+                query = ResultQuery(
+                    search=query.search,
+                    status=query.status,
+                    domain=query.domain,
+                    warning_only=query.warning_only,
+                    manual_only=query.manual_only,
+                    sort_key=query.sort_key,
+                    sort_desc=query.sort_desc,
+                    limit=max(self.total_filtered_rows, 1),
+                    offset=0,
+                )
+                return store.query_run_results(self.active_run_id, query).rows
+            return store.load_run(self.active_run_id)
+        finally:
+            store.close()
+
+    def _next_export_path(self) -> Path:
+        store = CrawlResultStore()
+        try:
+            settings = store.load_all_settings()
+        finally:
+            store.close()
+        return _default_export_path(
+            run_id=self.active_run_id,
+            export_folder=_default_export_folder(settings),
+        )
+
     def open_export_file(self) -> None:
-        path = self.output_path.get().strip()
+        path = self._last_export_path()
         if not path:
-            messagebox.showinfo("Chưa chọn file", "Chưa có đường dẫn file Excel.")
+            messagebox.showinfo("Chưa có file", "Chưa có file Excel đã xuất.")
             return
         if not Path(path).exists():
             messagebox.showwarning("Không thấy file", f"File chưa tồn tại:\n{path}")
@@ -759,6 +816,55 @@ class PriceCrawlerApp(ctk.CTk):
         except Exception as exc:
             logger.exception("Could not open exported Excel file")
             messagebox.showerror("Không mở được file", str(exc))
+
+    def open_export_folder(self) -> None:
+        path = self._last_export_path()
+        if path and Path(path).exists():
+            folder = Path(path).parent
+        else:
+            store = CrawlResultStore()
+            try:
+                folder = _default_export_folder(store.load_all_settings())
+            finally:
+                store.close()
+        if not folder.exists():
+            messagebox.showwarning("Không thấy thư mục", f"Thư mục chưa tồn tại:\n{folder}")
+            return
+        try:
+            _open_file(str(folder))
+            self.log(f"Đã mở thư mục xuất: {folder}")
+        except Exception as exc:
+            logger.exception("Could not open export folder")
+            messagebox.showerror("Không mở được thư mục", str(exc))
+
+    def _save_export_state(self, path: Path) -> None:
+        store = CrawlResultStore()
+        try:
+            store.save_setting(EXPORT_FOLDER_SETTING, str(path.parent))
+            if self.active_run_id is not None:
+                store.set_run_export_path(self.active_run_id, str(path))
+        finally:
+            store.close()
+
+    def _last_export_path(self) -> str:
+        if self.last_export_path:
+            return self.last_export_path
+        if self.active_run_id is None:
+            return ""
+        store = CrawlResultStore()
+        try:
+            summary = store.get_run_summary(self.active_run_id)
+        finally:
+            store.close()
+        return summary.export_path if summary else ""
+
+    def _export_auto_open_enabled(self) -> bool:
+        store = CrawlResultStore()
+        try:
+            value = store.load_setting(AUTO_OPEN_EXPORT_SETTING, "false")
+        finally:
+            store.close()
+        return str(value).lower() in {"1", "true", "yes", "on"}
 
     def _show_settings(self) -> None:
         popup = ctk.CTkToplevel(self)
@@ -784,6 +890,13 @@ class PriceCrawlerApp(ctk.CTk):
         current_speed = saved.get("crawl_speed", DEFAULT_CRAWL_SPEED)
         if current_speed not in CRAWL_SPEED_PRESETS:
             current_speed = DEFAULT_CRAWL_SPEED
+        current_export_folder = str(_default_export_folder(saved))
+        current_auto_open = str(saved.get(AUTO_OPEN_EXPORT_SETTING, "false")).lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
 
         ctk.CTkLabel(
             popup,
@@ -865,8 +978,44 @@ class PriceCrawlerApp(ctk.CTk):
             font=ctk.CTkFont(size=11),
         ).grid(row=9, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
 
+        ctk.CTkLabel(popup, text="Thư mục xuất mặc định:").grid(
+            row=10, column=0, sticky="w", padx=20, pady=6
+        )
+        export_folder_var = ctk.StringVar(value=current_export_folder)
+        export_row = ctk.CTkFrame(popup, fg_color="transparent")
+        export_row.grid(row=10, column=1, sticky="ew", padx=20, pady=6)
+        export_row.grid_columnconfigure(0, weight=1)
+        ctk.CTkEntry(export_row, textvariable=export_folder_var).grid(
+            row=0, column=0, sticky="ew"
+        )
+
+        def _choose_export_folder() -> None:
+            selected = filedialog.askdirectory(
+                title="Chọn thư mục xuất Excel",
+                initialdir=export_folder_var.get() or str(Path.cwd()),
+                parent=popup,
+            )
+            if selected:
+                export_folder_var.set(selected)
+
+        ctk.CTkButton(
+            export_row,
+            text="Chọn",
+            width=68,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=_choose_export_folder,
+        ).grid(row=0, column=1, padx=(8, 0))
+
+        auto_open_var = ctk.BooleanVar(value=current_auto_open)
+        ctk.CTkCheckBox(
+            popup,
+            text="Tự mở Excel sau khi xuất",
+            variable=auto_open_var,
+        ).grid(row=11, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
+
         btn_frame = ctk.CTkFrame(popup, fg_color="transparent")
-        btn_frame.grid(row=10, column=0, columnspan=2, sticky="ew", padx=20, pady=(8, 18))
+        btn_frame.grid(row=12, column=0, columnspan=2, sticky="ew", padx=20, pady=(8, 18))
         btn_frame.grid_columnconfigure(0, weight=1)
 
         def _save() -> None:
@@ -907,6 +1056,8 @@ class PriceCrawlerApp(ctk.CTk):
             s.save_setting("crawl_speed", speed_var.get())
             s.save_setting("outlier_low_ratio", str(low_val))
             s.save_setting("outlier_high_ratio", str(high_val))
+            s.save_setting(EXPORT_FOLDER_SETTING, export_folder_var.get().strip())
+            s.save_setting(AUTO_OPEN_EXPORT_SETTING, "true" if auto_open_var.get() else "false")
             s.close()
             self.table_result_count = target_val
             self._configure_table_columns(self.table_domains)
@@ -925,6 +1076,8 @@ class PriceCrawlerApp(ctk.CTk):
             speed_var.set(DEFAULT_CRAWL_SPEED)
             low_var.set(str(DEFAULT_OUTLIER_LOW_RATIO))
             high_var.set(str(DEFAULT_OUTLIER_HIGH_RATIO))
+            export_folder_var.set(str(Path.cwd() / "output"))
+            auto_open_var.set(False)
 
         ctk.CTkButton(
             btn_frame, text="Mặc định", width=100,
