@@ -113,7 +113,8 @@ Open search mode:
   domain. Double-clicking a domain URL/price cell opens the detail popup for all
   products found under that keyword/domain. `F2`/`Enter` edits cells, `Delete`
   clears the active cell, `Ctrl+click` opens a source URL, and the detail popup
-  can promote a selected product row as the summary price.
+  can promote a selected product row as the summary price. Large inputs show a
+  preflight confirmation before the worker process starts.
 - `resources.py`: optional `psutil`-backed app/browser CPU and RAM monitor.
 
 ### `services/`

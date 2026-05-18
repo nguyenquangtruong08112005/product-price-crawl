@@ -82,6 +82,11 @@ Open-search mode records the completion timestamp per keyword, persists each
 keyword result to SQLite, and emits a row callback after each keyword so the
 desktop UI can update the table while a long batch is still running.
 
+Before worker startup, large inputs show a preflight summary. The UI currently
+uses this for 100+ keyword batches or 500+ keyword/domain search operations. The
+summary shows crawl mode, target website count, candidate cap, effective keyword
+concurrency, and a rough upper-bound volume estimate.
+
 ## Search Provider Chain
 
 Provider registration lives in `src/price_crawler/search/__init__.py`.

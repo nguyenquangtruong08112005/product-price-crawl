@@ -891,6 +891,11 @@ Tests:
 
 ## Phase 9: Large Input Handling
 
+Status: preflight implemented. Large runs now show a user-facing confirmation
+before worker startup, including keyword/domain counts, target websites,
+candidate cap, effective keyword concurrency, and estimated crawl/search volume.
+Resume support remains a later optional enhancement.
+
 ### 2,000 Keyword Reality Check
 
 The app can technically handle 2,000 keyword inputs if:

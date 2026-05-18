@@ -133,6 +133,10 @@ Notes:
   keep memory predictable. Manual values `1` to `4` are allowed for open-search
   mode, but domain mode and persistent profile mode force keyword concurrency to
   `1`; large manual batches show a confirmation before starting.
+- Large inputs show a preflight summary before the crawl starts. It estimates
+  keyword/domain volume, target websites, candidate cap, and effective keyword
+  concurrency so users can split risky public-search batches before spending
+  hours on a run.
 
 ## Output And Reports
 

@@ -100,3 +100,41 @@ def test_large_batch_concurrency_confirmation_only_for_manual_open_search():
         raw_domains="",
         keyword_concurrency_setting="1",
     )
+
+
+def test_large_input_preflight_thresholds():
+    assert app._needs_large_input_preflight(keyword_count=100, domain_count=0)
+    assert app._needs_large_input_preflight(keyword_count=50, domain_count=10)
+    assert not app._needs_large_input_preflight(keyword_count=99, domain_count=0)
+    assert not app._needs_large_input_preflight(keyword_count=40, domain_count=5)
+
+
+def test_large_input_preflight_message_for_open_search():
+    message = app._large_input_preflight_message(
+        keyword_count=2_000,
+        domain_count=0,
+        target_results=5,
+        candidate_limit=15,
+        keyword_concurrency=1,
+    )
+
+    assert "2.000 keyword" in message
+    assert "Open search" in message
+    assert "Mục tiêu 5 website/keyword" in message
+    assert "Tối đa 15 candidate/provider" in message
+    assert "Keyword song song: 1" in message
+    assert "30.000+ trang" in message
+
+
+def test_large_input_preflight_message_for_domain_mode():
+    message = app._large_input_preflight_message(
+        keyword_count=2_000,
+        domain_count=5,
+        target_results=5,
+        candidate_limit=15,
+        keyword_concurrency=1,
+    )
+
+    assert "2.000 keyword" in message
+    assert "Domain mode với 5 website" in message
+    assert "10.000 lượt tìm" in message

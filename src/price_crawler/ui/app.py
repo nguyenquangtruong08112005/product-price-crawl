@@ -36,7 +36,7 @@ from price_crawler.core.result_grouping import (
 from price_crawler.extractors.price import format_vnd
 from price_crawler.output.excel import ExcelWriter
 from price_crawler.output.results_store import CrawlResultStore, ResultQuery
-from price_crawler.services.crawl import run_crawl_job
+from price_crawler.services.crawl import resolve_open_search_keyword_concurrency, run_crawl_job
 from price_crawler.ui.resources import (
     ResourceMonitor,
     ResourceSnapshot,
@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 TABLE_RESULT_COUNT = 5
 MAX_TABLE_RESULT_COUNT = 10
 DEFAULT_CRAWL_SPEED = "Cân bằng"
+LARGE_INPUT_KEYWORD_THRESHOLD = 100
+LARGE_INPUT_DOMAIN_REQUEST_THRESHOLD = 500
 KEYWORD_CONCURRENCY_AUTO_LABEL = "Tự động"
 KEYWORD_CONCURRENCY_VALUES = [KEYWORD_CONCURRENCY_AUTO_LABEL, "1", "2", "3", "4"]
 CRAWL_SPEED_PRESETS = {
@@ -185,6 +187,48 @@ def _needs_large_batch_concurrency_confirmation(
         return int(setting) > 1
     except ValueError:
         return False
+
+
+def _needs_large_input_preflight(*, keyword_count: int, domain_count: int) -> bool:
+    if keyword_count >= LARGE_INPUT_KEYWORD_THRESHOLD:
+        return True
+    return keyword_count * max(1, domain_count) >= LARGE_INPUT_DOMAIN_REQUEST_THRESHOLD
+
+
+def _large_input_preflight_message(
+    *,
+    keyword_count: int,
+    domain_count: int,
+    target_results: int,
+    candidate_limit: int,
+    keyword_concurrency: int,
+) -> str:
+    lines = ["Bạn sắp chạy:", f"- {keyword_count:,} keyword".replace(",", ".")]
+    if domain_count:
+        total_requests = keyword_count * domain_count
+        lines.extend(
+            [
+                f"- Domain mode với {domain_count} website",
+                f"- Khoảng {total_requests:,} lượt tìm trên website".replace(",", "."),
+                "",
+                "Khuyến nghị: chia batch nhỏ nếu website dễ chặn hoặc cần kiểm tra thủ công.",
+            ]
+        )
+    else:
+        max_pages = keyword_count * max(target_results, candidate_limit)
+        lines.extend(
+            [
+                "- Open search",
+                f"- Mục tiêu {target_results} website/keyword",
+                f"- Tối đa {candidate_limit} candidate/provider",
+                f"- Keyword song song: {keyword_concurrency}",
+                "",
+                f"Ước tính tối đa: {max_pages:,}+ trang sản phẩm/listing.".replace(",", "."),
+                "Khuyến nghị: chạy batch 100-300 keyword/lần nếu dùng search public.",
+            ]
+        )
+    lines.extend(["", "Bạn muốn bắt đầu batch này?"])
+    return "\n".join(lines)
 
 
 def _open_file(path: str) -> None:
@@ -817,7 +861,54 @@ class PriceCrawlerApp(ctk.CTk):
             "open_search_keyword_concurrency",
             DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
         )
-        if _needs_large_batch_concurrency_confirmation(
+        parsed_domains: list[str] = []
+        if domains.strip():
+            try:
+                parsed_domains = parse_domains(domains, max_domains=MAX_TABLE_RESULT_COUNT)
+            except ValueError:
+                parsed_domains = []
+        target_results = _settings_int(
+            saved_settings,
+            "open_search_target_results",
+            DEFAULT_OPEN_SEARCH_TARGET_RESULTS,
+            minimum=1,
+            maximum=MAX_TABLE_RESULT_COUNT,
+        )
+        candidate_limit = _settings_int(
+            saved_settings,
+            "open_search_candidate_limit",
+            DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
+            minimum=1,
+            maximum=50,
+        )
+        effective_keyword_concurrency = resolve_open_search_keyword_concurrency(
+            len(parsed_keywords),
+            keyword_concurrency_setting,
+            has_domains=bool(parsed_domains),
+            persistent_profile=bool(
+                load_config(
+                    open_search_keyword_concurrency=keyword_concurrency_setting
+                ).user_data_dir
+            ),
+        )
+        large_preflight_shown = False
+        if _needs_large_input_preflight(
+            keyword_count=len(parsed_keywords),
+            domain_count=len(parsed_domains),
+        ):
+            large_preflight_shown = True
+            if not messagebox.askyesno(
+                "Xác nhận batch lớn",
+                _large_input_preflight_message(
+                    keyword_count=len(parsed_keywords),
+                    domain_count=len(parsed_domains),
+                    target_results=target_results,
+                    candidate_limit=candidate_limit,
+                    keyword_concurrency=effective_keyword_concurrency,
+                ),
+            ):
+                return
+        if not large_preflight_shown and _needs_large_batch_concurrency_confirmation(
             keyword_count=len(parsed_keywords),
             raw_domains=domains,
             keyword_concurrency_setting=keyword_concurrency_setting,
