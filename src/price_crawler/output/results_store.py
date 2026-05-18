@@ -245,7 +245,8 @@ class CrawlResultStore:
             """,
             (run_id,),
         ).fetchall()
-        return [self._row_to_keyword_result(row) for row in rows]
+        loaded = [self._row_to_keyword_result(row) for row in rows]
+        return [self._apply_manual_state(run_id, row_index, result) for row_index, result in loaded]
 
     def query_run_results(self, run_id: int, query: ResultQuery | None = None) -> ResultPage:
         query = query or ResultQuery()
@@ -265,6 +266,117 @@ class CrawlResultStore:
                 if domain:
                     domains.add(domain)
         return sorted(domains)
+
+    def update_keyword_result(self, run_id: int, row_index: int, result: KeywordResult) -> None:
+        self.save_keyword_result(run_id=run_id, row_index=row_index, result=result)
+
+    def add_manual_result(
+        self,
+        *,
+        run_id: int,
+        row_index: int,
+        result: CrawlResult,
+    ) -> None:
+        row = self._load_keyword_row(run_id, row_index)
+        if row is None:
+            return
+        _index, keyword_result = self._row_to_keyword_result(row)
+        keyword_result.results.append(result)
+        self.save_keyword_result(run_id=run_id, row_index=row_index, result=keyword_result)
+
+    def soft_delete_result(self, *, run_id: int, row_index: int, url: str) -> None:
+        row = self._load_keyword_row(run_id, row_index)
+        if row is None or not url:
+            return
+        _index, result = self._row_to_keyword_result(row)
+        item = next((candidate for candidate in result.results if candidate.url == url), None)
+        domain = result_domain(item) if item is not None else ""
+        self._conn.execute(
+            """
+            INSERT INTO deleted_results(run_id, row_index, domain, url, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(run_id, row_index, domain, url) DO UPDATE SET
+                updated_at = excluded.updated_at
+            """,
+            (run_id, row_index, domain, url, _now()),
+        )
+        self._conn.commit()
+
+    def set_primary_result(self, *, run_id: int, row_index: int, url: str) -> None:
+        row = self._load_keyword_row(run_id, row_index)
+        if row is None or not url:
+            return
+        _index, result = self._row_to_keyword_result(row)
+        selected = next((candidate for candidate in result.results if candidate.url == url), None)
+        if selected is None:
+            return
+        domain = result_domain(selected)
+        selected.confidence = max(selected.confidence, 1.0)
+        selected.warning = selected.warning or "manual_selected"
+        result.results = _promote_primary(result.results, selected)
+        self.save_keyword_result(run_id=run_id, row_index=row_index, result=result)
+        self._conn.execute(
+            """
+            INSERT INTO selected_results(run_id, row_index, domain, url, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(run_id, row_index, domain) DO UPDATE SET
+                url = excluded.url,
+                updated_at = excluded.updated_at
+            """,
+            (run_id, row_index, domain, url, _now()),
+        )
+        self._conn.commit()
+
+    def _load_keyword_row(self, run_id: int, row_index: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            """
+            SELECT row_index, keyword, completed_at, elapsed_seconds, results_json
+            FROM keyword_results
+            WHERE run_id = ? AND row_index = ?
+            """,
+            (run_id, row_index),
+        ).fetchone()
+
+    def _apply_manual_state(
+        self,
+        run_id: int,
+        row_index: int,
+        result: KeywordResult,
+    ) -> tuple[int, KeywordResult]:
+        deleted_urls = {
+            str(row["url"])
+            for row in self._conn.execute(
+                """
+                SELECT url FROM deleted_results
+                WHERE run_id = ? AND row_index = ?
+                """,
+                (run_id, row_index),
+            ).fetchall()
+        }
+        if deleted_urls:
+            result.results = [item for item in result.results if item.url not in deleted_urls]
+
+        selected_rows = self._conn.execute(
+            """
+            SELECT domain, url FROM selected_results
+            WHERE run_id = ? AND row_index = ?
+            """,
+            (run_id, row_index),
+        ).fetchall()
+        for selected_row in selected_rows:
+            selected_domain = str(selected_row["domain"])
+            selected_url = str(selected_row["url"])
+            selected = next(
+                (
+                    item
+                    for item in result.results
+                    if item.url == selected_url and result_domain(item) == selected_domain
+                ),
+                None,
+            )
+            if selected is not None:
+                result.results = _promote_primary(result.results, selected)
+        return row_index, result
 
     def load_latest_run(self) -> list[tuple[int, KeywordResult]]:
         run = self._conn.execute(
@@ -333,6 +445,30 @@ class CrawlResultStore:
             CREATE TABLE IF NOT EXISTS schema_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS selected_results (
+                run_id INTEGER NOT NULL,
+                row_index INTEGER NOT NULL,
+                domain TEXT NOT NULL,
+                url TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(run_id, row_index, domain)
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS deleted_results (
+                run_id INTEGER NOT NULL,
+                row_index INTEGER NOT NULL,
+                domain TEXT NOT NULL,
+                url TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(run_id, row_index, domain, url)
             )
             """
         )
@@ -512,6 +648,22 @@ def _summary_item_for_sort(result: KeywordResult, sort_key: str) -> CrawlResult 
 def _is_manual_item(item: CrawlResult) -> bool:
     text = f"{item.evidence} {item.warning}".lower()
     return "manual" in text
+
+
+def _promote_primary(items: list[CrawlResult], selected: CrawlResult) -> list[CrawlResult]:
+    selected_domain = result_domain(selected)
+    promoted: list[CrawlResult] = []
+    inserted = False
+    for item in items:
+        if result_domain(item) == selected_domain:
+            if not inserted:
+                promoted.append(selected)
+                inserted = True
+            if item is not selected:
+                promoted.append(item)
+        else:
+            promoted.append(item)
+    return promoted
 
 
 def _now() -> str:

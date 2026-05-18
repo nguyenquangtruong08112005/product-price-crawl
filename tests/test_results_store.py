@@ -249,3 +249,67 @@ def test_results_store_queries_filter_sort_and_paginate(tmp_path):
         assert [index for index, _result in page.rows] == [3, 4]
     finally:
         store.close()
+
+
+def test_results_store_persists_manual_edit_primary_and_soft_delete(tmp_path):
+    path = tmp_path / "results.sqlite3"
+    store = CrawlResultStore(path)
+    try:
+        run_id = store.create_run(total_keywords=1)
+        result = KeywordResult(
+            keyword="7640dw",
+            results=[
+                CrawlResult(
+                    url="https://shop.test/old-primary",
+                    price="6200000",
+                    status="ok",
+                ),
+                CrawlResult(
+                    url="https://shop.test/user-choice",
+                    price="5750000",
+                    status="ok",
+                    evidence="text",
+                    confidence=0.8,
+                ),
+                CrawlResult(
+                    url="https://shop.test/delete-me",
+                    price="250000",
+                    status="ok",
+                    warning="outlier_low",
+                ),
+            ],
+        )
+        store.save_keyword_result(run_id=run_id, row_index=1, result=result)
+
+        result.keyword = "brother 7640dw"
+        result.results[0].price = "6100000"
+        result.results.append(
+            CrawlResult(
+                url="https://shop.test/manual",
+                price="5900000",
+                status="ok",
+                evidence="manual_ui_edit",
+                confidence=1.0,
+                warning="manual_edit",
+            )
+        )
+        store.update_keyword_result(run_id=run_id, row_index=1, result=result)
+        store.set_primary_result(run_id=run_id, row_index=1, url="https://shop.test/user-choice")
+        store.soft_delete_result(run_id=run_id, row_index=1, url="https://shop.test/delete-me")
+    finally:
+        store.close()
+
+    reopened = CrawlResultStore(path)
+    try:
+        loaded = reopened.load_run(run_id)
+    finally:
+        reopened.close()
+
+    assert len(loaded) == 1
+    _index, loaded_result = loaded[0]
+    assert loaded_result.keyword == "brother 7640dw"
+    assert loaded_result.results[0].url == "https://shop.test/user-choice"
+    assert loaded_result.results[0].warning == "manual_selected"
+    assert loaded_result.results[0].confidence == 1.0
+    assert any(item.url == "https://shop.test/manual" for item in loaded_result.results)
+    assert all(item.url != "https://shop.test/delete-me" for item in loaded_result.results)

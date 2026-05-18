@@ -286,6 +286,7 @@ class PriceCrawlerApp(ctk.CTk):
         self.sort_key = "row_index"
         self.sort_desc = False
         self._loading_from_store = False
+        self._suppress_result_persist = False
         self.table_result_count = self._load_table_result_count_setting()
         self.resource_monitor = ResourceMonitor()
         self.worker_event_queue: mp.Queue | None = None
@@ -965,7 +966,11 @@ class PriceCrawlerApp(ctk.CTk):
 
     def update_result_row(self, index: int, result: KeywordResult) -> None:
         self.results[index] = result
-        if self.active_run_id is not None and not self._loading_from_store:
+        if (
+            self.active_run_id is not None
+            and not self._loading_from_store
+            and not self._suppress_result_persist
+        ):
             self._save_active_result(index, result)
         values = [index, result.keyword, result.completed_at or ""]
         summaries = summarize_keyword_result(
@@ -1122,9 +1127,14 @@ class PriceCrawlerApp(ctk.CTk):
             result = self.results.get(index)
             if result is None:
                 return
+            self._soft_delete_active_result(index, item)
             result.results = [existing for existing in result.results if existing is not item]
             result_items.remove(item)
-            self.update_result_row(index, result)
+            self._suppress_result_persist = True
+            try:
+                self.update_result_row(index, result)
+            finally:
+                self._suppress_result_persist = False
             _reload_detail_rows()
 
         def _add_manual_row() -> None:
@@ -1563,10 +1573,32 @@ class PriceCrawlerApp(ctk.CTk):
             return
         store = CrawlResultStore()
         try:
-            store.save_keyword_result(
+            store.update_keyword_result(run_id=self.active_run_id, row_index=index, result=result)
+        finally:
+            store.close()
+
+    def _soft_delete_active_result(self, index: int, result: CrawlResult) -> None:
+        if self.active_run_id is None:
+            return
+        store = CrawlResultStore()
+        try:
+            store.soft_delete_result(
                 run_id=self.active_run_id,
                 row_index=index,
-                result=result,
+                url=result.url,
+            )
+        finally:
+            store.close()
+
+    def _set_active_primary_result(self, index: int, result: CrawlResult) -> None:
+        if self.active_run_id is None:
+            return
+        store = CrawlResultStore()
+        try:
+            store.set_primary_result(
+                run_id=self.active_run_id,
+                row_index=index,
+                url=result.url,
             )
         finally:
             store.close()
@@ -1772,6 +1804,7 @@ class PriceCrawlerApp(ctk.CTk):
         selected_domain = result_domain(selected)
         selected.confidence = max(selected.confidence, 1.0)
         selected.warning = selected.warning or "manual_selected"
+        self._set_active_primary_result(index, selected)
         new_results: list[CrawlResult] = []
         inserted = False
         for item in result.results:
