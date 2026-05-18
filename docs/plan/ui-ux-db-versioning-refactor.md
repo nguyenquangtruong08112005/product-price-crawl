@@ -95,16 +95,18 @@ Current UI behavior:
 Current open-search behavior:
 
 - Candidate/page concurrency is controlled by crawl speed settings.
-- Open-search keyword concurrency is adaptive:
+- Open-search keyword concurrency defaults to adaptive `auto`:
   - `<=20` keyword: up to 3 keywords concurrently.
   - `21-30` keyword: up to 4 keywords concurrently.
   - `>30` keyword: 1 keyword at a time.
+- Users can override open-search keyword concurrency with manual values `1` to
+  `4` from the settings popup; domain mode and persistent profile mode force it
+  back to `1`.
 - Domain mode stays sequential to preserve one domain session/search UI state.
 
 Current limitation:
 
-- User cannot directly set keyword concurrency.
-- There is no input-size preflight summary or warning for large batches.
+- There is no full input-size preflight summary yet.
 
 ## Product Goals
 
@@ -798,9 +800,14 @@ Pure helper tests:
 
 ## Phase 8: Keyword Concurrency Settings
 
+Status: implemented in commit for Phase 8. The app now stores
+`open_search_keyword_concurrency`, exposes it in the settings popup, resolves it
+through crawl config, warns before large manual open-search batches, and keeps
+domain/persistent-profile guardrails at concurrency `1`.
+
 ### Current Behavior
 
-Open-search keyword concurrency is automatic:
+Open-search keyword concurrency defaults to automatic:
 
 - `<=20`: max 3 keywords at once.
 - `21-30`: max 4 keywords at once.

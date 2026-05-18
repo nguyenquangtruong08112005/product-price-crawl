@@ -83,6 +83,7 @@ PRICE_CRAWLER_PLAYWRIGHT_DEBUG=true
 PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD=50
 PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS=5
 PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT=15
+PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY=auto
 PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S=120
 PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S=8
 PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD=50
@@ -116,18 +117,22 @@ Notes:
   source code:
   `PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS`,
   `PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT`,
+  `PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY`,
   `PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S`,
   `PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S`, and
   `PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD`.
 - The desktop `Cài đặt` popup can override the open-search target count,
-  candidate cap, crawl speed preset, and outlier thresholds for the next run.
+  candidate cap, crawl speed preset, keyword concurrency, and outlier thresholds
+  for the next run.
   Speed presets map to browser task concurrency and timeouts: `Ổn định` is for
   weak machines or fragile sites, `Cân bằng` is the default, and `Nhanh` needs
   stronger CPU/RAM and a stable network.
-- Open-search keyword concurrency is automatic. For small batches the scheduler
-  overlaps keyword work (`<=20` keywords: up to 3 at once, `21-30`: up to 4).
-  Larger batches run one keyword at a time to reduce bot-like traffic and keep
-  memory predictable.
+- Open-search keyword concurrency defaults to `auto`. For small batches the
+  scheduler overlaps keyword work (`<=20` keywords: up to 3 at once, `21-30`: up
+  to 4). Larger batches run one keyword at a time to reduce bot-like traffic and
+  keep memory predictable. Manual values `1` to `4` are allowed for open-search
+  mode, but domain mode and persistent profile mode force keyword concurrency to
+  `1`; large manual batches show a confirmation before starting.
 
 ## Output And Reports
 

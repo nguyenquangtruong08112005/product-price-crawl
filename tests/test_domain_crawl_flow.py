@@ -338,6 +338,54 @@ def test_open_search_keyword_concurrency_is_adaptive():
     assert crawl._open_search_keyword_concurrency(2_000) == 1
 
 
+def test_open_search_keyword_concurrency_resolver_respects_modes():
+    assert (
+        crawl.resolve_open_search_keyword_concurrency(
+            20,
+            "auto",
+            has_domains=False,
+            persistent_profile=False,
+        )
+        == 3
+    )
+    assert (
+        crawl.resolve_open_search_keyword_concurrency(
+            2_000,
+            "4",
+            has_domains=False,
+            persistent_profile=False,
+        )
+        == 4
+    )
+    assert (
+        crawl.resolve_open_search_keyword_concurrency(
+            20,
+            "4",
+            has_domains=True,
+            persistent_profile=False,
+        )
+        == 1
+    )
+    assert (
+        crawl.resolve_open_search_keyword_concurrency(
+            20,
+            "4",
+            has_domains=False,
+            persistent_profile=True,
+        )
+        == 1
+    )
+    assert (
+        crawl.resolve_open_search_keyword_concurrency(
+            20,
+            "invalid",
+            has_domains=False,
+            persistent_profile=False,
+        )
+        == 3
+    )
+
+
 def test_open_search_parallel_limits_active_keywords(monkeypatch):
     active = 0
     max_active = 0
@@ -373,6 +421,7 @@ def test_open_search_parallel_limits_active_keywords(monkeypatch):
             cloak=object(),
             on_keyword_result=on_keyword_result,
             candidate_concurrency=3,
+            open_search_keyword_concurrency="auto",
         )
     )
 

@@ -14,6 +14,7 @@ DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S = 8.0
 DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD = 50
 DEFAULT_OUTLIER_LOW_RATIO = 0.55
 DEFAULT_OUTLIER_HIGH_RATIO = 1.75
+DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY = "auto"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,7 @@ class AppConfig:
     max_products_per_domain_keyword: int = DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD
     outlier_low_ratio: float = DEFAULT_OUTLIER_LOW_RATIO
     outlier_high_ratio: float = DEFAULT_OUTLIER_HIGH_RATIO
+    open_search_keyword_concurrency: str = DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY
 
     @property
     def has_google_api(self) -> bool:
@@ -83,6 +85,24 @@ def _float_env(value: str | None, default: float, *, minimum: float = 0.1) -> fl
     return max(minimum, parsed)
 
 
+def _keyword_concurrency_setting(
+    value: str | int | None,
+    default: str = DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
+) -> str:
+    if value is None:
+        return default
+    raw = str(value).strip().lower()
+    if not raw:
+        return default
+    if raw == DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY:
+        return DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default
+    return str(max(1, min(4, parsed)))
+
+
 def load_config(
     google_api_key: str | None = None,
     google_cse_cx: str | None = None,
@@ -101,6 +121,7 @@ def load_config(
     max_products_per_domain_keyword: int | None = None,
     outlier_low_ratio: float | None = None,
     outlier_high_ratio: float | None = None,
+    open_search_keyword_concurrency: str | int | None = None,
 ) -> AppConfig:
     load_dotenv()
     env_concurrency = os.getenv("PRICE_CRAWLER_CONCURRENCY")
@@ -212,5 +233,10 @@ def load_config(
                 DEFAULT_OUTLIER_HIGH_RATIO,
                 minimum=1.01,
             )
+        ),
+        open_search_keyword_concurrency=_keyword_concurrency_setting(
+            open_search_keyword_concurrency
+            if open_search_keyword_concurrency is not None
+            else os.getenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY")
         ),
     )

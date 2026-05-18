@@ -19,6 +19,7 @@ PRICE_CRAWLER_PLAYWRIGHT_DEBUG=true
 PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD=50
 PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS=5
 PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT=15
+PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY=auto
 PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S=120
 PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S=8
 PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD=50
@@ -69,9 +70,10 @@ For each keyword:
    batches are sized to the number of still-missing valid prices, so when the
    first batch satisfies the configured target, later candidates are not
    started.
-4. For small input batches, run multiple keywords concurrently in open-search
-   mode only: `<=20` keywords uses up to 3 keyword workers, `21-30` uses up to
-   4, and larger batches use 1 keyword worker.
+4. Resolve keyword concurrency. `auto` uses up to 3 keyword workers for `<=20`
+   keywords, up to 4 for `21-30`, and 1 worker for larger batches. Manual values
+   `1` to `4` are allowed for open-search mode; domain mode and persistent
+   profile mode force this back to 1.
 5. Run outlier detection; if prices are consistent, finish the keyword.
 6. Continue to the next provider when earlier candidates are blocked,
    contact-only, not found, or below threshold.

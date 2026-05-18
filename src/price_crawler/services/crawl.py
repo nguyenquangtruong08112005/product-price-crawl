@@ -14,6 +14,7 @@ from price_crawler.core.config import (
     DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD,
     DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
     DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S,
+    DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
     DEFAULT_OPEN_SEARCH_TARGET_RESULTS,
     AppConfig,
 )
@@ -156,6 +157,8 @@ async def run_crawl_job(
                         open_search_http_timeout_s=config.open_search_http_timeout_s,
                         outlier_low_ratio=config.outlier_low_ratio,
                         outlier_high_ratio=config.outlier_high_ratio,
+                        open_search_keyword_concurrency=config.open_search_keyword_concurrency,
+                        persistent_profile=bool(config.user_data_dir),
                     )
         finally:
             domain_repo.close()
@@ -1321,9 +1324,16 @@ async def _crawl_open_search(
     open_search_http_timeout_s: float = DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S,
     outlier_low_ratio: float = 0.55,
     outlier_high_ratio: float = 1.75,
+    open_search_keyword_concurrency: str | int = DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
+    persistent_profile: bool = False,
 ) -> list[KeywordResult]:
     """Fallback: keyword-first open search when no domains specified."""
-    keyword_concurrency = _open_search_keyword_concurrency(len(keywords))
+    keyword_concurrency = resolve_open_search_keyword_concurrency(
+        len(keywords),
+        open_search_keyword_concurrency,
+        has_domains=False,
+        persistent_profile=persistent_profile,
+    )
     if keyword_concurrency > 1:
         return await _crawl_open_search_parallel(
             keywords=keywords,
@@ -1490,6 +1500,25 @@ def _open_search_keyword_concurrency(keyword_count: int) -> int:
     if keyword_count <= 30:
         return min(keyword_count, 4)
     return 1
+
+
+def resolve_open_search_keyword_concurrency(
+    keyword_count: int,
+    setting: str | int | None,
+    *,
+    has_domains: bool,
+    persistent_profile: bool,
+) -> int:
+    if has_domains or persistent_profile:
+        return 1
+    raw = DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY if setting is None else str(setting).strip()
+    if raw.lower() == DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY or not raw:
+        return _open_search_keyword_concurrency(keyword_count)
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return _open_search_keyword_concurrency(keyword_count)
+    return max(1, min(4, parsed))
 
 
 async def _crawl_open_search_parallel(

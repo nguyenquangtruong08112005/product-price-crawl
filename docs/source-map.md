@@ -132,9 +132,11 @@ Open search mode:
   - In open-search mode, extracts candidates in batches sized to the number of
     still-missing valid prices. Once the target count is reached and outlier
     replacement does not need more results, later candidates are not started.
-  - Open-search keyword scheduling is adaptive: `<=20` keywords can run up to 3
-    keywords concurrently, `21-30` can run up to 4, and larger batches stay at 1
-    keyword at a time.
+  - Open-search keyword scheduling defaults to adaptive `auto`: `<=20` keywords
+    can run up to 3 keywords concurrently, `21-30` can run up to 4, and larger
+    batches stay at 1 keyword at a time. The settings UI/env can override this
+    with manual values `1` to `4` for open-search mode; domain mode and
+    persistent profile mode force it to 1.
   - Saves keyword results incrementally to the SQLite results store; Excel is
     explicit user-triggered export only.
 
@@ -200,7 +202,7 @@ CloakGoogleProvider -> GoogleCSEProvider -> TavilyProvider -> DuckDuckGoProvider
 - `results_store.py`: SQLite persistence for crawl runs and keyword results so
   the UI can reload the latest batch without writing Excel during crawl. It also
   stores desktop settings such as open-search target count, candidate cap, crawl
-  speed preset, and outlier thresholds.
+  speed preset, keyword concurrency, and outlier thresholds.
 
 ## Runtime Configuration
 
@@ -214,6 +216,7 @@ PRICE_CRAWLER_BROWSER_CHANNEL  Optional Playwright channel, for example chrome.
 PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD Excel export cap per keyword.
 PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS Required valid results in open-search mode.
 PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT Candidate URLs inspected per provider.
+PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY auto or manual 1-4 keyword workers.
 PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S Per-candidate extraction timeout.
 PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S Direct HTTP extraction timeout in open search.
 PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD Listing product cap per domain/keyword.

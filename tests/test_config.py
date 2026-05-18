@@ -75,3 +75,29 @@ def test_runtime_tuning_uses_env_and_clamps_invalid_values(monkeypatch):
     assert config.candidate_extraction_timeout_s == 0.1
     assert config.open_search_http_timeout_s == 0.1
     assert config.max_products_per_domain_keyword == 1
+
+
+def test_open_search_keyword_concurrency_uses_env_and_clamps(monkeypatch):
+    assert load_config().open_search_keyword_concurrency == "auto"
+
+    monkeypatch.setenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY", "3")
+    assert load_config().open_search_keyword_concurrency == "3"
+
+    monkeypatch.setenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY", "99")
+    assert load_config().open_search_keyword_concurrency == "4"
+
+    monkeypatch.setenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY", "0")
+    assert load_config().open_search_keyword_concurrency == "1"
+
+    monkeypatch.setenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY", "invalid")
+    assert load_config().open_search_keyword_concurrency == "auto"
+
+
+def test_open_search_keyword_concurrency_argument_overrides_env(monkeypatch):
+    monkeypatch.setenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY", "4")
+
+    config = load_config(open_search_keyword_concurrency="auto")
+    assert config.open_search_keyword_concurrency == "auto"
+
+    config = load_config(open_search_keyword_concurrency=2)
+    assert config.open_search_keyword_concurrency == "2"

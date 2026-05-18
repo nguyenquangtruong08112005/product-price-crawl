@@ -4,6 +4,7 @@ from price_crawler.core.price_quality import (
     parse_price_value,
     set_price_evidence,
 )
+from price_crawler.services.crawl import _detect_outlier_results
 
 
 def test_parse_price_value_accepts_dotted_vnd_text():
@@ -30,13 +31,6 @@ def test_annotate_price_outliers_flags_far_high_price():
 
     assert "outlier_high" in results[2].warning
     assert results[2].confidence == 0.45
-
-
-# ------------------------------------------------------------------
-# _detect_outlier_results tests
-# ------------------------------------------------------------------
-
-from price_crawler.services.crawl import _detect_outlier_results
 
 
 def test_detect_outlier_returns_high_outlier():

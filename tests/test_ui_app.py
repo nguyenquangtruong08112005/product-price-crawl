@@ -64,3 +64,39 @@ def test_settings_helpers_clamp_table_result_count():
         minimum=1,
         maximum=10,
     ) == 10
+
+
+def test_keyword_concurrency_label_mapping():
+    assert app._keyword_concurrency_label("auto") == app.KEYWORD_CONCURRENCY_AUTO_LABEL
+    assert app._keyword_concurrency_label("3") == "3"
+    assert app._keyword_concurrency_label("invalid") == app.KEYWORD_CONCURRENCY_AUTO_LABEL
+    assert app._keyword_concurrency_setting_from_label(app.KEYWORD_CONCURRENCY_AUTO_LABEL) == "auto"
+    assert app._keyword_concurrency_setting_from_label("4") == "4"
+
+
+def test_large_batch_concurrency_confirmation_only_for_manual_open_search():
+    assert app._needs_large_batch_concurrency_confirmation(
+        keyword_count=31,
+        raw_domains="",
+        keyword_concurrency_setting="2",
+    )
+    assert not app._needs_large_batch_concurrency_confirmation(
+        keyword_count=31,
+        raw_domains="hacom.vn",
+        keyword_concurrency_setting="2",
+    )
+    assert not app._needs_large_batch_concurrency_confirmation(
+        keyword_count=30,
+        raw_domains="",
+        keyword_concurrency_setting="2",
+    )
+    assert not app._needs_large_batch_concurrency_confirmation(
+        keyword_count=31,
+        raw_domains="",
+        keyword_concurrency_setting="auto",
+    )
+    assert not app._needs_large_batch_concurrency_confirmation(
+        keyword_count=31,
+        raw_domains="",
+        keyword_concurrency_setting="1",
+    )
