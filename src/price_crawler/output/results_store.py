@@ -77,6 +77,16 @@ class ResultPage:
     total: int
 
 
+@dataclass(frozen=True, slots=True)
+class RunEvent:
+    id: int
+    run_id: int
+    created_at: str
+    event_type: str
+    message: str
+    level: str
+
+
 class CrawlResultStore:
     """SQLite repository for crawl results shown by the desktop UI."""
 
@@ -439,6 +449,50 @@ class CrawlResultStore:
         self._conn.execute("UPDATE crawl_runs SET deleted_at = ? WHERE deleted_at = ''", (_now(),))
         self._conn.commit()
 
+    def add_run_event(
+        self,
+        run_id: int,
+        event_type: str,
+        message: str,
+        *,
+        level: str = "info",
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO run_events(run_id, created_at, event_type, message, level)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (run_id, _now(), event_type, message, level),
+        )
+        self._conn.commit()
+
+    def list_run_events(self, run_id: int, *, limit: int = 50) -> list[RunEvent]:
+        rows = self._conn.execute(
+            """
+            SELECT id, run_id, created_at, event_type, message, level
+            FROM run_events
+            WHERE run_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (run_id, max(1, limit)),
+        ).fetchall()
+        return list(
+            reversed(
+                [
+                    RunEvent(
+                        id=int(row["id"]),
+                        run_id=int(row["run_id"]),
+                        created_at=str(row["created_at"]),
+                        event_type=str(row["event_type"]),
+                        message=str(row["message"]),
+                        level=str(row["level"]),
+                    )
+                    for row in rows
+                ]
+            )
+        )
+
     def _migrate(self) -> None:
         self._conn.execute(
             """
@@ -469,6 +523,19 @@ class CrawlResultStore:
                 url TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY(run_id, row_index, domain, url)
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS run_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info',
+                FOREIGN KEY(run_id) REFERENCES crawl_runs(id)
             )
             """
         )

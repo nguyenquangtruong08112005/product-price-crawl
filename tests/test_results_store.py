@@ -313,3 +313,22 @@ def test_results_store_persists_manual_edit_primary_and_soft_delete(tmp_path):
     assert loaded_result.results[0].confidence == 1.0
     assert any(item.url == "https://shop.test/manual" for item in loaded_result.results)
     assert all(item.url != "https://shop.test/delete-me" for item in loaded_result.results)
+
+
+def test_results_store_persists_run_events(tmp_path):
+    store = CrawlResultStore(tmp_path / "results.sqlite3")
+    try:
+        run_id = store.create_run(total_keywords=1)
+        store.add_run_event(run_id, "RUN_STARTED", "Bắt đầu crawl 1 keyword.")
+        store.add_run_event(
+            run_id,
+            "KEYWORD_COMPLETED",
+            "Hoàn tất 246dw: tìm được 5 kết quả có giá.",
+        )
+        events = store.list_run_events(run_id)
+    finally:
+        store.close()
+
+    assert [event.event_type for event in events] == ["RUN_STARTED", "KEYWORD_COMPLETED"]
+    assert events[0].message == "Bắt đầu crawl 1 keyword."
+    assert events[1].level == "info"

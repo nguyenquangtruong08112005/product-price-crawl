@@ -64,6 +64,7 @@ CRAWL_SPEED_PRESETS = {
     },
 }
 WORKER_EVENT_LOG = "log"
+WORKER_EVENT_ACTIVITY = "activity"
 WORKER_EVENT_RESULT = "result"
 WORKER_EVENT_DONE = "done"
 WORKER_EVENT_ERROR = "error"
@@ -79,6 +80,7 @@ STATUS_FILTERS = {
 PAGE_SIZE_OPTIONS = ["50", "100", "200", "500"]
 EXPORT_FOLDER_SETTING = "export_folder"
 AUTO_OPEN_EXPORT_SETTING = "export_auto_open"
+MAX_ACTIVITY_LINES = 50
 
 
 def _domain_slot_index_from_column(
@@ -172,6 +174,35 @@ def _default_export_path(
     run_part = str(run_id) if run_id is not None else "view"
     folder = Path(export_folder) if export_folder is not None else Path.cwd() / "output"
     return folder / f"prices_{run_part}_{stamp}.xlsx"
+
+
+def _activity_from_worker_message(message: str) -> str | None:
+    msg = message.strip()
+    if not msg:
+        return None
+    lower = msg.lower()
+    if lower.startswith("candidate ") or ("http" in lower and "đã xuất" not in lower):
+        return None
+    if lower.startswith("cấu hình:") or lower.startswith("search providers:"):
+        return None
+    if lower.startswith("processing "):
+        return msg.replace("Processing", "Đang xử lý", 1)
+    if lower.startswith("wrote excel row for:"):
+        keyword = msg.split(":", 1)[1].split("(", 1)[0].strip()
+        return f"Hoàn tất keyword: {keyword}"
+    if "stopped by user request" in lower:
+        return "Đã nhận yêu cầu dừng sau tác vụ hiện tại."
+    if "hoàn tất" in lower:
+        return msg
+    if "phát hiện" in lower and "bất thường" in lower:
+        return msg
+    if "không tìm được giá thay thế" in lower:
+        return msg
+    if "site search thất bại" in lower:
+        return "Site search chưa có kết quả, đang thử nguồn tìm kiếm dự phòng."
+    if "lỗi" in lower or "blocked" in lower or "bị chặn" in lower:
+        return msg
+    return None
 
 
 def _safe_put_worker_event(
@@ -314,6 +345,8 @@ class PriceCrawlerApp(ctk.CTk):
         self.resource_monitor = ResourceMonitor()
         self.worker_event_queue: mp.Queue | None = None
         self._log_line_count = 0
+        self._activity_line_count = 0
+        self._technical_log_lines: list[str] = []
         self._job_finished_seen = False
         self._active_table_cell: tuple[str, str] | None = None
 
@@ -531,8 +564,33 @@ class PriceCrawlerApp(ctk.CTk):
         self.resource_label = ctk.CTkLabel(footer, text="Tài nguyên: đang đo...", anchor="w")
         self.resource_label.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 0))
 
-        self.log_box = ctk.CTkTextbox(footer, height=92, wrap="word")
-        self.log_box.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 12))
+        activity_header = ctk.CTkFrame(footer, fg_color="transparent")
+        activity_header.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 0))
+        activity_header.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            activity_header,
+            text="Hoạt động",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            activity_header,
+            text="Mở log kỹ thuật",
+            width=120,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.show_technical_log,
+        ).grid(row=0, column=1, padx=(8, 0))
+        ctk.CTkButton(
+            activity_header,
+            text="Mở thư mục logs",
+            width=120,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.open_logs_folder,
+        ).grid(row=0, column=2, padx=(8, 0))
+
+        self.activity_box = ctk.CTkTextbox(footer, height=92, wrap="word")
+        self.activity_box.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 12))
 
     def _build_run_history_sidebar(self) -> None:
         sidebar = ctk.CTkFrame(self, width=270)
@@ -1421,15 +1479,27 @@ class PriceCrawlerApp(ctk.CTk):
     def log(self, message: str) -> None:
         logger.info(message)
         timestamp = datetime.now().strftime("%H:%M:%S")
-        self.log_box.insert("end", f"[{timestamp}] {message}\n")
-        self._log_line_count += 1
-        while self._log_line_count > 500:
-            self.log_box.delete("1.0", "2.0")
-            self._log_line_count -= 1
-        self.log_box.see("end")
+        self._remember_technical_log(f"[{timestamp}] {message}")
+        activity = _activity_from_worker_message(message) or message
+        self.add_activity(activity)
+
+    def add_activity(self, message: str) -> None:
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self.activity_box.insert("end", f"[{timestamp}] {message}\n")
+        self._activity_line_count += 1
+        while self._activity_line_count > MAX_ACTIVITY_LINES:
+            self.activity_box.delete("1.0", "2.0")
+            self._activity_line_count -= 1
+        self.activity_box.see("end")
+
+    def _remember_technical_log(self, line: str) -> None:
+        self._technical_log_lines.append(line)
+        if len(self._technical_log_lines) > 500:
+            del self._technical_log_lines[: len(self._technical_log_lines) - 500]
 
     def _drain_worker_events(self) -> None:
         messages: list[str] = []
+        activities: list[str] = []
         event_queue = self.worker_event_queue
         if event_queue is not None:
             for _ in range(120):
@@ -1439,6 +1509,11 @@ class PriceCrawlerApp(ctk.CTk):
                     break
                 if event_type == WORKER_EVENT_LOG:
                     messages.append(str(payload))
+                    activity = _activity_from_worker_message(str(payload))
+                    if activity:
+                        activities.append(activity)
+                elif event_type == WORKER_EVENT_ACTIVITY:
+                    activities.append(str(payload))
                 elif event_type == WORKER_EVENT_RESULT:
                     index, result = payload
                     self.update_result_row(index, result)
@@ -1448,6 +1523,8 @@ class PriceCrawlerApp(ctk.CTk):
                     self._job_finished()
             if messages:
                 self._append_log_lines(messages)
+            for activity in activities:
+                self.add_activity(activity)
 
         if (
             self.worker is not None
@@ -1481,8 +1558,19 @@ class PriceCrawlerApp(ctk.CTk):
         domains = store.list_domains_for_run(run_id)[: self.table_result_count]
         self._configure_table_columns(domains)
         self._refresh_domain_filter(domains)
+        self._load_run_activity(store, run_id)
         self.page_index = 0
         self.reload_active_run_page(store=store)
+
+    def _load_run_activity(self, store: CrawlResultStore, run_id: int) -> None:
+        if not hasattr(self, "activity_box"):
+            return
+        self.activity_box.delete("1.0", "end")
+        self._activity_line_count = 0
+        for event in store.list_run_events(run_id, limit=MAX_ACTIVITY_LINES):
+            self.activity_box.insert("end", f"[{event.created_at[-8:]}] {event.message}\n")
+            self._activity_line_count += 1
+        self.activity_box.see("end")
 
     def reload_active_run_page(self, *, store: CrawlResultStore | None = None) -> None:
         if self.active_run_id is None:
@@ -1771,12 +1859,34 @@ class PriceCrawlerApp(ctk.CTk):
         for message in messages:
             logger.info(message)
             lines.append(f"[{now}] {message}")
-        self.log_box.insert("end", "\n".join(lines) + "\n")
-        self._log_line_count += len(lines)
-        while self._log_line_count > 500:
-            self.log_box.delete("1.0", "2.0")
-            self._log_line_count -= 1
-        self.log_box.see("end")
+        self._technical_log_lines.extend(lines)
+        if len(self._technical_log_lines) > 500:
+            del self._technical_log_lines[: len(self._technical_log_lines) - 500]
+
+    def show_technical_log(self) -> None:
+        popup = ctk.CTkToplevel(self)
+        popup.title("Log kỹ thuật")
+        popup.geometry("900x520")
+        popup.minsize(700, 360)
+        popup.transient(self)
+        popup.grid_columnconfigure(0, weight=1)
+        popup.grid_rowconfigure(0, weight=1)
+        box = ctk.CTkTextbox(popup, wrap="word")
+        box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        lines = list(self._technical_log_lines)
+        if not lines:
+            lines = [f"File log: {log_file_path()}"]
+        box.insert("end", "\n".join(lines))
+        box.see("end")
+
+    def open_logs_folder(self) -> None:
+        folder = log_file_path().parent
+        try:
+            _open_file(str(folder))
+            self.add_activity(f"Đã mở thư mục logs: {folder}")
+        except Exception as exc:
+            logger.exception("Could not open logs folder")
+            messagebox.showerror("Không mở được thư mục logs", str(exc))
 
     def _refresh_resources(self) -> None:
         snapshot = self.resource_monitor.sample()

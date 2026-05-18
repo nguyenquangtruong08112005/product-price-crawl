@@ -100,6 +100,12 @@ async def run_crawl_job(
     del output_path  # Excel export is user-triggered from the UI, not during crawl.
     result_store = CrawlResultStore()
     run_id = result_store.create_run(total_keywords=len(keywords))
+    _add_run_event(
+        result_store,
+        run_id,
+        "RUN_STARTED",
+        f"Bắt đầu crawl {len(keywords)} keyword.",
+    )
     domain_repo = DomainKnowledgeRepository()
     run_status = "completed"
 
@@ -155,9 +161,18 @@ async def run_crawl_job(
             domain_repo.close()
     except Exception:
         run_status = "error"
+        _add_run_event(
+            result_store,
+            run_id,
+            "RUN_FAILED",
+            "Crawl gặp lỗi trước khi hoàn tất.",
+            level="error",
+        )
         raise
     finally:
         result_store.finish_run(run_id, status=run_status)
+        if run_status == "completed":
+            _add_run_event(result_store, run_id, "RUN_COMPLETED", "Hoàn tất crawl.")
         result_store.close()
         await cloak.close()
 
@@ -273,6 +288,13 @@ async def _crawl_domain_first(
                 run_id=run_id,
                 row_index=idx,
                 result=result,
+            )
+            ok_count = sum(1 for item in result.results if item.status == STATUS_OK)
+            _add_run_event(
+                result_store,
+                run_id,
+                "KEYWORD_COMPLETED",
+                f"Hoàn tất {result.keyword}: tìm được {ok_count} kết quả có giá.",
             )
     if on_keyword_result:
         for idx, result in enumerate(results, start=1):
@@ -1522,6 +1544,13 @@ async def _crawl_open_search_parallel(
                 row_index=index,
                 result=result,
             )
+            ok_count = sum(1 for item in result.results if item.status == STATUS_OK)
+            _add_run_event(
+                result_store,
+                run_id,
+                "KEYWORD_COMPLETED",
+                f"Hoàn tất {result.keyword}: tìm được {ok_count} kết quả có giá.",
+            )
         results_by_index[index] = result
         if on_keyword_result:
             on_keyword_result(index, result)
@@ -1832,6 +1861,20 @@ def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
 def _emit(progress: ProgressCallback | None, message: str) -> None:
     if progress:
         progress(message)
+
+
+def _add_run_event(
+    result_store: object,
+    run_id: int,
+    event_type: str,
+    message: str,
+    *,
+    level: str = "info",
+) -> None:
+    add_event = getattr(result_store, "add_run_event", None)
+    if add_event is None:
+        return
+    add_event(run_id, event_type, message, level=level)
 
 
 def _completed_at() -> str:

@@ -16,6 +16,24 @@ def test_default_export_folder_prefers_saved_setting(tmp_path):
     assert app._default_export_folder({"export_folder": str(tmp_path)}) == tmp_path
 
 
+def test_activity_formatter_keeps_user_facing_messages():
+    assert app._activity_from_worker_message("Processing 2/5: 7640dw") == (
+        "Đang xử lý 2/5: 7640dw"
+    )
+    assert app._activity_from_worker_message("Wrote Excel row for: 7640dw (10.1s)") == (
+        "Hoàn tất keyword: 7640dw"
+    )
+    assert app._activity_from_worker_message("Site search thất bại → thử Google") == (
+        "Site search chưa có kết quả, đang thử nguồn tìm kiếm dự phòng."
+    )
+
+
+def test_activity_formatter_filters_technical_noise():
+    assert app._activity_from_worker_message("Candidate 1/12: https://example.test/p") is None
+    assert app._activity_from_worker_message("Search providers: CloakGoogle") is None
+    assert app._activity_from_worker_message("Cấu hình: concurrency=3") is None
+
+
 def test_crawl_worker_process_is_top_level_callable():
     assert callable(app._crawl_worker_process)
     assert app.WORKER_EVENT_DONE == "done"
