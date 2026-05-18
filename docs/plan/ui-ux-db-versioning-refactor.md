@@ -959,6 +959,11 @@ network conditions.
 
 ## Phase 10: Visualization
 
+Status: first pass implemented. The run history sidebar now exposes a
+`Tổng quan` popup with run metrics, domain coverage, and selected-keyword price
+spread using existing SQLite result data and Tk widgets. No chart dependency was
+added.
+
 ### Goal
 
 Provide useful visual summaries without turning the app into analytics bloat.

@@ -155,6 +155,10 @@ Default Excel export path:
 output/prices.xlsx
 ```
 
+The run history sidebar includes a `Tổng quan` view for the selected run. It
+shows keyword completion, priced/not-found/error counts, domain coverage, and a
+price spread table for the selected keyword row.
+
 Excel export now contains two sheets.
 
 `Summary` keeps one column pair per domain so multiple products from the same

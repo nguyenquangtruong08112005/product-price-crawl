@@ -87,6 +87,36 @@ class RunEvent:
     level: str
 
 
+@dataclass(frozen=True, slots=True)
+class RunOverview:
+    total_keywords: int
+    completed_keywords: int
+    priced_results: int
+    not_found_results: int
+    blocked_error_results: int
+    outlier_results: int
+    domain_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DomainCoverage:
+    domain: str
+    priced_count: int
+    avg_confidence: float
+    blocked_error_count: int
+    warning_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class PriceSpreadRow:
+    domain: str
+    url: str
+    price: str
+    numeric_price: int | None
+    warning: str
+    confidence: float
+
+
 class CrawlResultStore:
     """SQLite repository for crawl results shown by the desktop UI."""
 
@@ -276,6 +306,113 @@ class CrawlResultStore:
                 if domain:
                     domains.add(domain)
         return sorted(domains)
+
+    def get_run_overview(self, run_id: int) -> RunOverview:
+        summary = self.get_run_summary(run_id)
+        rows = self.load_run(run_id)
+        domains: set[str] = set()
+        priced_results = 0
+        not_found_results = 0
+        blocked_error_results = 0
+        outlier_results = 0
+        for _index, result in rows:
+            for item in result.results:
+                domain = result_domain(item)
+                if domain:
+                    domains.add(domain)
+                if parse_price_value(item.price) is not None:
+                    priced_results += 1
+                if _is_not_found_item(item):
+                    not_found_results += 1
+                if _is_blocked_error_item(item):
+                    blocked_error_results += 1
+                if "outlier" in item.warning.lower():
+                    outlier_results += 1
+        return RunOverview(
+            total_keywords=summary.total_keywords if summary is not None else len(rows),
+            completed_keywords=summary.completed_keywords if summary is not None else len(rows),
+            priced_results=priced_results,
+            not_found_results=not_found_results,
+            blocked_error_results=blocked_error_results,
+            outlier_results=outlier_results,
+            domain_count=len(domains),
+        )
+
+    def list_domain_coverage(self, run_id: int, *, limit: int = 20) -> list[DomainCoverage]:
+        stats: dict[str, dict[str, object]] = {}
+        for _index, result in self.load_run(run_id):
+            for item in result.results:
+                domain = result_domain(item)
+                if not domain:
+                    continue
+                entry = stats.setdefault(
+                    domain,
+                    {
+                        "priced_count": 0,
+                        "confidence_sum": 0.0,
+                        "confidence_count": 0,
+                        "blocked_error_count": 0,
+                        "warning_count": 0,
+                    },
+                )
+                if parse_price_value(item.price) is not None:
+                    entry["priced_count"] = int(entry["priced_count"]) + 1
+                    if item.confidence:
+                        entry["confidence_sum"] = float(entry["confidence_sum"]) + item.confidence
+                        entry["confidence_count"] = int(entry["confidence_count"]) + 1
+                if _is_blocked_error_item(item):
+                    entry["blocked_error_count"] = int(entry["blocked_error_count"]) + 1
+                if item.warning:
+                    entry["warning_count"] = int(entry["warning_count"]) + 1
+        coverage = []
+        for domain, entry in stats.items():
+            confidence_count = int(entry["confidence_count"])
+            avg_confidence = (
+                float(entry["confidence_sum"]) / confidence_count if confidence_count else 0.0
+            )
+            coverage.append(
+                DomainCoverage(
+                    domain=domain,
+                    priced_count=int(entry["priced_count"]),
+                    avg_confidence=avg_confidence,
+                    blocked_error_count=int(entry["blocked_error_count"]),
+                    warning_count=int(entry["warning_count"]),
+                )
+            )
+        coverage.sort(
+            key=lambda item: (
+                -item.priced_count,
+                item.blocked_error_count,
+                item.domain,
+            )
+        )
+        return coverage[: max(1, limit)]
+
+    def list_keyword_price_spread(self, run_id: int, row_index: int) -> list[PriceSpreadRow]:
+        row = self._load_keyword_row(run_id, row_index)
+        if row is None:
+            return []
+        _loaded_index, keyword_result = self._row_to_keyword_result(row)
+        _index, result = self._apply_manual_state(run_id, row_index, keyword_result)
+        rows = [
+            PriceSpreadRow(
+                domain=result_domain(item),
+                url=item.url,
+                price=item.price,
+                numeric_price=parse_price_value(item.price),
+                warning=item.warning,
+                confidence=item.confidence,
+            )
+            for item in result.results
+        ]
+        rows.sort(
+            key=lambda item: (
+                item.numeric_price is None,
+                item.numeric_price if item.numeric_price is not None else 0,
+                item.domain,
+            )
+        )
+        return rows
 
     def update_keyword_result(self, run_id: int, row_index: int, result: KeywordResult) -> None:
         self.save_keyword_result(run_id=run_id, row_index=row_index, result=result)
@@ -664,6 +801,16 @@ def _matches_status(result: KeywordResult, items: list[CrawlResult], status: str
     if status == "warning":
         return any(item.warning for item in items)
     return status in _search_blob(result, items)
+
+
+def _is_not_found_item(item: CrawlResult) -> bool:
+    text = f"{item.status} {item.price}".lower()
+    return "not_found" in text or "không" in text or "khong" in text
+
+
+def _is_blocked_error_item(item: CrawlResult) -> bool:
+    text = f"{item.status} {item.price} {item.error}".lower()
+    return "blocked" in text or "error" in text or "bị chặn" in text or "loi" in text
 
 
 def _search_blob(result: KeywordResult, items: list[CrawlResult]) -> str:

@@ -87,6 +87,10 @@ uses this for 100+ keyword batches or 500+ keyword/domain search operations. The
 summary shows crawl mode, target website count, candidate cap, effective keyword
 concurrency, and a rough upper-bound volume estimate.
 
+Loaded runs can be visualized from the run history sidebar. The first-pass
+visualization uses existing Tk widgets and SQLite result data: overview metrics,
+domain coverage, and selected-keyword price spread.
+
 ## Search Provider Chain
 
 Provider registration lives in `src/price_crawler/search/__init__.py`.

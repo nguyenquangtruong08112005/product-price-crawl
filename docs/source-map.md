@@ -203,7 +203,9 @@ CloakGoogleProvider -> GoogleCSEProvider -> TavilyProvider -> DuckDuckGoProvider
 - `results_store.py`: SQLite persistence for crawl runs and keyword results so
   the UI can reload the latest batch without writing Excel during crawl. It also
   stores desktop settings such as open-search target count, candidate cap, crawl
-  speed preset, keyword concurrency, and outlier thresholds.
+  speed preset, keyword concurrency, and outlier thresholds. It exposes run
+  overview, domain coverage, and keyword price-spread queries for the UI
+  visualization popup.
 
 ## Runtime Configuration
 

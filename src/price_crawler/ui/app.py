@@ -729,6 +729,13 @@ class PriceCrawlerApp(ctk.CTk):
             hover_color="#555555",
             command=self.rename_selected_run,
         ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        ctk.CTkButton(
+            actions,
+            text="Tổng quan",
+            fg_color="#2563EB",
+            hover_color="#1D4ED8",
+            command=self.show_run_overview,
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         list_frame = ctk.CTkFrame(sidebar)
         list_frame.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 8))
@@ -1957,6 +1964,17 @@ class PriceCrawlerApp(ctk.CTk):
         except ValueError:
             self.selected_run_id = None
 
+    def _selected_table_row_index(self) -> int | None:
+        if not hasattr(self, "table"):
+            return None
+        selected = self.table.selection()
+        if not selected:
+            return None
+        try:
+            return int(selected[0])
+        except ValueError:
+            return None
+
     def load_selected_run(self) -> None:
         if self.worker and self.worker.is_alive():
             messagebox.showinfo(
@@ -1979,6 +1997,167 @@ class PriceCrawlerApp(ctk.CTk):
             store.close()
         self.refresh_run_history()
         self.log(f"Đã tải phiên crawl #{run_id}.")
+
+    def show_run_overview(self) -> None:
+        run_id = self.selected_run_id or self.active_run_id
+        if run_id is None:
+            messagebox.showinfo("Chưa chọn phiên", "Chọn một phiên crawl trước.")
+            return
+        selected_row_index = (
+            self._selected_table_row_index() if run_id == self.active_run_id else None
+        )
+        store = CrawlResultStore()
+        try:
+            summary = store.get_run_summary(run_id)
+            if summary is None:
+                messagebox.showwarning("Không thấy phiên", "Phiên này không còn trong DB.")
+                self.refresh_run_history()
+                return
+            overview = store.get_run_overview(run_id)
+            coverage = store.list_domain_coverage(run_id, limit=20)
+            price_spread = (
+                store.list_keyword_price_spread(run_id, selected_row_index)
+                if selected_row_index is not None
+                else []
+            )
+        finally:
+            store.close()
+
+        popup = ctk.CTkToplevel(self)
+        popup.title(f"Tổng quan phiên #{run_id}")
+        popup.geometry("900x680")
+        popup.minsize(760, 560)
+        popup.transient(self)
+        popup.grid_columnconfigure(0, weight=1)
+        popup.grid_rowconfigure(2, weight=1)
+        popup.grid_rowconfigure(4, weight=1)
+
+        title = summary.name or f"Phiên #{run_id}"
+        ctk.CTkLabel(
+            popup,
+            text=title,
+            font=ctk.CTkFont(size=18, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 6))
+
+        metric_frame = ctk.CTkFrame(popup)
+        metric_frame.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 12))
+        for col in range(4):
+            metric_frame.grid_columnconfigure(col, weight=1)
+        metrics = [
+            ("Keyword", f"{overview.completed_keywords}/{overview.total_keywords}"),
+            ("Có giá", str(overview.priced_results)),
+            ("Không thấy", str(overview.not_found_results)),
+            ("Chặn/lỗi", str(overview.blocked_error_results)),
+            ("Outlier", str(overview.outlier_results)),
+            ("Domain", str(overview.domain_count)),
+            ("Chế độ", summary.mode or "không rõ"),
+            ("Trạng thái", summary.status),
+        ]
+        for idx, (label, value) in enumerate(metrics):
+            card = ctk.CTkFrame(metric_frame)
+            card.grid(row=idx // 4, column=idx % 4, sticky="ew", padx=6, pady=6)
+            ctk.CTkLabel(card, text=label, text_color="gray60").grid(
+                row=0, column=0, sticky="w", padx=10, pady=(8, 0)
+            )
+            ctk.CTkLabel(card, text=value, font=ctk.CTkFont(size=16, weight="bold")).grid(
+                row=1, column=0, sticky="w", padx=10, pady=(0, 8)
+            )
+
+        ctk.CTkLabel(
+            popup,
+            text="Domain coverage",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).grid(row=2, column=0, sticky="nw", padx=18, pady=(0, 0))
+        domain_frame = ctk.CTkFrame(popup)
+        domain_frame.grid(row=2, column=0, sticky="nsew", padx=18, pady=(26, 12))
+        domain_frame.grid_columnconfigure(0, weight=1)
+        domain_frame.grid_rowconfigure(0, weight=1)
+        domain_tree = ttk.Treeview(
+            domain_frame,
+            columns=("domain", "priced", "confidence", "blocked", "warning"),
+            show="headings",
+            height=7,
+        )
+        domain_tree.grid(row=0, column=0, sticky="nsew")
+        for column, label, width in (
+            ("domain", "Domain", 240),
+            ("priced", "Có giá", 70),
+            ("confidence", "Tin cậy TB", 90),
+            ("blocked", "Chặn/lỗi", 70),
+            ("warning", "Cảnh báo", 70),
+        ):
+            domain_tree.heading(column, text=label)
+            domain_tree.column(column, width=width, anchor="center")
+        for item in coverage:
+            domain_tree.insert(
+                "",
+                "end",
+                values=(
+                    item.domain,
+                    item.priced_count,
+                    f"{item.avg_confidence:.2f}" if item.avg_confidence else "",
+                    item.blocked_error_count,
+                    item.warning_count,
+                ),
+            )
+        domain_scroll = ttk.Scrollbar(domain_frame, orient="vertical", command=domain_tree.yview)
+        domain_scroll.grid(row=0, column=1, sticky="ns")
+        domain_tree.configure(yscrollcommand=domain_scroll.set)
+
+        spread_title = (
+            f"Price spread cho dòng {selected_row_index}"
+            if selected_row_index is not None
+            else "Price spread"
+        )
+        ctk.CTkLabel(
+            popup,
+            text=spread_title,
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).grid(row=3, column=0, sticky="w", padx=18, pady=(0, 4))
+        spread_frame = ctk.CTkFrame(popup)
+        spread_frame.grid(row=4, column=0, sticky="nsew", padx=18, pady=(0, 16))
+        spread_frame.grid_columnconfigure(0, weight=1)
+        spread_frame.grid_rowconfigure(0, weight=1)
+        if not price_spread:
+            ctk.CTkLabel(
+                spread_frame,
+                text="Chọn một dòng keyword trong bảng rồi mở Tổng quan để xem spread giá.",
+                text_color="gray60",
+            ).grid(row=0, column=0, sticky="w", padx=12, pady=12)
+            return
+        spread_tree = ttk.Treeview(
+            spread_frame,
+            columns=("domain", "price", "confidence", "warning", "url"),
+            show="headings",
+            height=7,
+        )
+        spread_tree.grid(row=0, column=0, sticky="nsew")
+        for column, label, width in (
+            ("domain", "Domain", 160),
+            ("price", "Giá", 110),
+            ("confidence", "Tin cậy", 70),
+            ("warning", "Cảnh báo", 120),
+            ("url", "URL", 360),
+        ):
+            spread_tree.heading(column, text=label)
+            spread_tree.column(column, width=width, anchor="w")
+        for item in price_spread:
+            spread_tree.insert(
+                "",
+                "end",
+                values=(
+                    item.domain,
+                    format_vnd(str(item.numeric_price))
+                    if item.numeric_price is not None
+                    else item.price,
+                    f"{item.confidence:.2f}" if item.confidence else "",
+                    item.warning,
+                    item.url,
+                ),
+            )
+        spread_scroll = ttk.Scrollbar(spread_frame, orient="vertical", command=spread_tree.yview)
+        spread_scroll.grid(row=0, column=1, sticky="ns")
+        spread_tree.configure(yscrollcommand=spread_scroll.set)
 
     def rename_selected_run(self) -> None:
         run_id = self.selected_run_id

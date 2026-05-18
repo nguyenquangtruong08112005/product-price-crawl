@@ -332,3 +332,73 @@ def test_results_store_persists_run_events(tmp_path):
     assert [event.event_type for event in events] == ["RUN_STARTED", "KEYWORD_COMPLETED"]
     assert events[0].message == "Bắt đầu crawl 1 keyword."
     assert events[1].level == "info"
+
+
+def test_results_store_run_visualization_queries(tmp_path):
+    store = CrawlResultStore(tmp_path / "results.sqlite3")
+    try:
+        run_id = store.create_run(total_keywords=3, mode="open_search")
+        store.save_keyword_result(
+            run_id=run_id,
+            row_index=1,
+            result=KeywordResult(
+                keyword="246dw",
+                results=[
+                    CrawlResult(
+                        url="https://hacom.vn/p1",
+                        price="7.000.000",
+                        status="ok",
+                        confidence=0.9,
+                    ),
+                    CrawlResult(
+                        url="https://shop.test/p2",
+                        price="20.000.000",
+                        status="ok",
+                        confidence=0.5,
+                        warning="outlier_high",
+                    ),
+                ],
+            ),
+        )
+        store.save_keyword_result(
+            run_id=run_id,
+            row_index=2,
+            result=KeywordResult(
+                keyword="missing",
+                results=[
+                    CrawlResult(
+                        url="https://hacom.vn/missing",
+                        price="Không có sản phẩm",
+                        status="not_found",
+                    ),
+                    CrawlResult(
+                        url="https://blocked.test/p",
+                        price="Bị chặn",
+                        status="blocked",
+                    ),
+                ],
+            ),
+        )
+        store.finish_run(run_id)
+
+        overview = store.get_run_overview(run_id)
+        coverage = store.list_domain_coverage(run_id)
+        spread = store.list_keyword_price_spread(run_id, 1)
+    finally:
+        store.close()
+
+    assert overview.total_keywords == 3
+    assert overview.completed_keywords == 2
+    assert overview.priced_results == 2
+    assert overview.not_found_results == 1
+    assert overview.blocked_error_results == 1
+    assert overview.outlier_results == 1
+    assert overview.domain_count == 3
+
+    assert coverage[0].domain == "hacom.vn"
+    assert coverage[0].priced_count == 1
+    assert coverage[1].domain == "shop.test"
+    assert coverage[1].warning_count == 1
+
+    assert [item.domain for item in spread] == ["hacom.vn", "shop.test"]
+    assert spread[0].numeric_price == 7_000_000
