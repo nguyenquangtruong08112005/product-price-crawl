@@ -51,3 +51,109 @@ def test_results_store_loads_latest_run(tmp_path):
     assert result.results[0].price == "7899000"
     assert result.results[0].evidence == "http_product_page"
     assert result.results[0].confidence == 0.9
+
+
+def test_results_store_lists_loads_and_soft_deletes_runs(tmp_path):
+    store = CrawlResultStore(tmp_path / "results.sqlite3")
+    try:
+        old_run = store.create_run(total_keywords=1, name="old")
+        store.save_keyword_result(
+            run_id=old_run,
+            row_index=1,
+            result=KeywordResult(
+                keyword="old",
+                completed_at="16/05/2026 10:00:00",
+                results=[CrawlResult(url="https://old.test/p", price="1000000", status="ok")],
+            ),
+        )
+        store.finish_run(old_run)
+
+        new_run = store.create_run(
+            total_keywords=2,
+            name="morning batch",
+            mode="open_search",
+            domain_count=0,
+            config_json='{"target": 5}',
+        )
+        store.save_keyword_result(
+            run_id=new_run,
+            row_index=1,
+            result=KeywordResult(
+                keyword="246dw",
+                completed_at="17/05/2026 10:00:00",
+                results=[CrawlResult(url="https://shop.test/246dw", price="7899000", status="ok")],
+            ),
+        )
+        store.finish_run(new_run)
+
+        runs = store.list_runs()
+        assert [run.id for run in runs] == [new_run, old_run]
+        assert runs[0].name == "morning batch"
+        assert runs[0].completed_keywords == 1
+        assert runs[0].total_keywords == 2
+        assert runs[0].mode == "open_search"
+
+        loaded = store.load_run(old_run)
+        assert loaded[0][1].keyword == "old"
+
+        store.rename_run(old_run, "renamed")
+        assert store.get_run_summary(old_run).name == "renamed"
+
+        store.set_run_export_path(new_run, "C:/Exports/prices.xlsx")
+        assert store.get_run_summary(new_run).export_path == "C:/Exports/prices.xlsx"
+
+        store.soft_delete_run(new_run)
+        assert [run.id for run in store.list_runs()] == [old_run]
+        assert [run.id for run in store.list_runs(include_deleted=True)] == [new_run, old_run]
+        assert store.load_latest_run()[0][1].keyword == "old"
+    finally:
+        store.close()
+
+
+def test_results_store_migrates_existing_v1_database(tmp_path):
+    path = tmp_path / "legacy.sqlite3"
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE crawl_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'running',
+            total_keywords INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE keyword_results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            row_index INTEGER NOT NULL,
+            keyword TEXT NOT NULL,
+            completed_at TEXT NOT NULL DEFAULT '',
+            elapsed_seconds REAL,
+            results_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL,
+            UNIQUE(run_id, row_index)
+        );
+        CREATE TABLE app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        INSERT INTO crawl_runs(started_at, completed_at, status, total_keywords)
+        VALUES ('2026-05-17 10:00:00', '2026-05-17 10:01:00', 'completed', 1);
+        INSERT INTO keyword_results(run_id, row_index, keyword, results_json, updated_at)
+        VALUES (1, 1, 'legacy', '[]', '2026-05-17 10:01:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = CrawlResultStore(path)
+    try:
+        run = store.list_runs()[0]
+        assert run.id == 1
+        assert run.completed_keywords == 1
+        assert run.name == ""
+        assert store.load_run(1)[0][1].keyword == "legacy"
+    finally:
+        store.close()

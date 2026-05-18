@@ -9,7 +9,7 @@ import tkinter.font as tkfont
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import customtkinter as ctk
 
@@ -269,6 +269,8 @@ class PriceCrawlerApp(ctk.CTk):
         self.worker: mp.Process | None = None
         self.results: dict[int, KeywordResult] = {}
         self.table_domains: list[str] = []
+        self.active_run_id: int | None = None
+        self.selected_run_id: int | None = None
         self.table_result_count = self._load_table_result_count_setting()
         self.resource_monitor = ResourceMonitor()
         self.worker_event_queue: mp.Queue | None = None
@@ -279,9 +281,11 @@ class PriceCrawlerApp(ctk.CTk):
         ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
 
-        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
+        self._build_run_history_sidebar()
         self._build_header()
         self._build_input_area()
         self._build_table()
@@ -310,7 +314,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _build_header(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=20, pady=(18, 8))
+        header.grid(row=0, column=1, sticky="ew", padx=20, pady=(18, 8))
         header.grid_columnconfigure(0, weight=1)
 
         title = ctk.CTkLabel(
@@ -341,7 +345,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _build_input_area(self) -> None:
         panel = ctk.CTkFrame(self)
-        panel.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 10))
+        panel.grid(row=1, column=1, sticky="ew", padx=20, pady=(0, 10))
         panel.grid_columnconfigure(0, weight=3)
         panel.grid_columnconfigure(1, weight=2)
 
@@ -398,7 +402,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _build_table(self) -> None:
         table_frame = ctk.CTkFrame(self)
-        table_frame.grid(row=2, column=0, sticky="nsew", padx=20, pady=(0, 10))
+        table_frame.grid(row=2, column=1, sticky="nsew", padx=20, pady=(0, 10))
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
 
@@ -446,7 +450,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _build_footer(self) -> None:
         footer = ctk.CTkFrame(self)
-        footer.grid(row=3, column=0, sticky="ew", padx=20, pady=(0, 20))
+        footer.grid(row=3, column=1, sticky="ew", padx=20, pady=(0, 20))
         footer.grid_columnconfigure(0, weight=1)
 
         self.status_label = ctk.CTkLabel(footer, text="Trạng thái: sẵn sàng", anchor="w")
@@ -457,6 +461,85 @@ class PriceCrawlerApp(ctk.CTk):
 
         self.log_box = ctk.CTkTextbox(footer, height=92, wrap="word")
         self.log_box.grid(row=2, column=0, sticky="ew", padx=12, pady=(8, 12))
+
+    def _build_run_history_sidebar(self) -> None:
+        sidebar = ctk.CTkFrame(self, width=270)
+        sidebar.grid(row=0, column=0, rowspan=4, sticky="nsw", padx=(16, 0), pady=18)
+        sidebar.grid_propagate(False)
+        sidebar.grid_columnconfigure(0, weight=1)
+        sidebar.grid_rowconfigure(3, weight=1)
+
+        ctk.CTkLabel(
+            sidebar,
+            text="Phiên crawl",
+            font=ctk.CTkFont(size=16, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=(12, 6))
+
+        self.run_search_var = ctk.StringVar()
+        self.run_search_var.trace_add("write", lambda *_args: self.refresh_run_history())
+        ctk.CTkEntry(
+            sidebar,
+            textvariable=self.run_search_var,
+            placeholder_text="Tìm phiên",
+        ).grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        actions = ctk.CTkFrame(sidebar, fg_color="transparent")
+        actions.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        actions.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(actions, text="Tải phiên", command=self.load_selected_run).grid(
+            row=0, column=0, sticky="ew", padx=(0, 4)
+        )
+        ctk.CTkButton(
+            actions,
+            text="Đổi tên",
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.rename_selected_run,
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        list_frame = ctk.CTkFrame(sidebar)
+        list_frame.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        list_frame.grid_columnconfigure(0, weight=1)
+        list_frame.grid_rowconfigure(0, weight=1)
+
+        self.run_tree = ttk.Treeview(
+            list_frame,
+            columns=("time", "count", "status"),
+            show="headings",
+            selectmode="browse",
+            height=14,
+        )
+        self.run_tree.grid(row=0, column=0, sticky="nsew")
+        self.run_tree.heading("time", text="Thời gian")
+        self.run_tree.heading("count", text="KW")
+        self.run_tree.heading("status", text="Trạng thái")
+        self.run_tree.column("time", width=118, anchor="w", stretch=True)
+        self.run_tree.column("count", width=42, anchor="center", stretch=False)
+        self.run_tree.column("status", width=78, anchor="center", stretch=False)
+        self.run_tree.bind("<<TreeviewSelect>>", self._remember_selected_run)
+        self.run_tree.bind("<Double-1>", lambda _event: self.load_selected_run())
+
+        y_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.run_tree.yview)
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        self.run_tree.configure(yscrollcommand=y_scroll.set)
+
+        bottom = ctk.CTkFrame(sidebar, fg_color="transparent")
+        bottom.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 12))
+        bottom.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(
+            bottom,
+            text="Làm mới",
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.refresh_run_history,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ctk.CTkButton(
+            bottom,
+            text="Xóa",
+            fg_color="#9A3412",
+            hover_color="#7C2D12",
+            command=self.delete_selected_run,
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
     def choose_output(self) -> None:
         selected = filedialog.asksaveasfilename(
@@ -480,6 +563,8 @@ class PriceCrawlerApp(ctk.CTk):
         self.stop_event = mp.Event()
         self.worker_event_queue = mp.Queue(maxsize=2000)
         self._job_finished_seen = False
+        self.active_run_id = None
+        self.selected_run_id = None
         self.results.clear()
         self.table.delete(*self.table.get_children())
         self._configure_table_columns(self._table_domains_from_input(domains))
@@ -762,9 +847,13 @@ class PriceCrawlerApp(ctk.CTk):
         self.run_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
         self.status_label.configure(text="Trạng thái: sẵn sàng")
+        self._load_latest_results()
+        self.refresh_run_history()
 
     def update_result_row(self, index: int, result: KeywordResult) -> None:
         self.results[index] = result
+        if self.active_run_id is not None:
+            self._save_active_result(index, result)
         values = [index, result.keyword, result.completed_at or ""]
         summaries = summarize_keyword_result(
             result,
@@ -1098,22 +1187,158 @@ class PriceCrawlerApp(ctk.CTk):
     def _load_latest_results(self) -> None:
         store = CrawlResultStore()
         try:
-            for index, result in store.load_latest_run():
-                self.results[index] = result
-            if self.results:
-                domains = infer_result_domains(
-                    [self.results[index] for index in sorted(self.results)],
-                    max_domains=self.table_result_count,
-                )
-                self._configure_table_columns(domains)
-            for index in sorted(self.results):
-                self.update_result_row(index, self.results[index])
-            if self.results:
-                self.status_label.configure(
-                    text=f"Trạng thái: đã tải lại {len(self.results)} keyword từ DB"
-                )
+            runs = store.list_runs(limit=1)
+            if not runs:
+                self.refresh_run_history()
+                return
+            self._load_run_from_store(store, runs[0].id)
+            self.status_label.configure(
+                text=f"Trạng thái: đã tải lại {len(self.results)} keyword từ DB"
+            )
         finally:
             store.close()
+        self.refresh_run_history()
+
+    def _load_run_from_store(self, store: CrawlResultStore, run_id: int) -> None:
+        rows = store.load_run(run_id)
+        self.results.clear()
+        self.table.delete(*self.table.get_children())
+        self.active_run_id = run_id
+        self.selected_run_id = run_id
+        for index, result in rows:
+            self.results[index] = result
+        domains = infer_result_domains(
+            [self.results[index] for index in sorted(self.results)],
+            max_domains=self.table_result_count,
+        )
+        self._configure_table_columns(domains)
+        for index in sorted(self.results):
+            self.update_result_row(index, self.results[index])
+
+    def refresh_run_history(self) -> None:
+        if not hasattr(self, "run_tree"):
+            return
+        query = (
+            self.run_search_var.get().strip().lower()
+            if hasattr(self, "run_search_var")
+            else ""
+        )
+        selected = self.selected_run_id or self.active_run_id
+        store = CrawlResultStore()
+        try:
+            runs = store.list_runs(limit=100)
+        finally:
+            store.close()
+
+        self.run_tree.delete(*self.run_tree.get_children())
+        for run in runs:
+            label = run.name or f"Phiên #{run.id}"
+            haystack = f"{label} {run.started_at} {run.status} {run.note}".lower()
+            if query and query not in haystack:
+                continue
+            values = (
+                f"{label}\n{run.started_at}",
+                f"{run.completed_keywords}/{run.total_keywords}",
+                self._run_status_label(run.status),
+            )
+            iid = str(run.id)
+            self.run_tree.insert("", "end", iid=iid, values=values)
+            if selected == run.id:
+                self.run_tree.selection_set(iid)
+                self.run_tree.focus(iid)
+
+    def _remember_selected_run(self, _event=None) -> None:
+        selected = self.run_tree.selection()
+        if not selected:
+            return
+        try:
+            self.selected_run_id = int(selected[0])
+        except ValueError:
+            self.selected_run_id = None
+
+    def load_selected_run(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo(
+                "Đang crawl",
+                "Vui lòng dừng hoặc chờ phiên hiện tại xong trước khi tải phiên cũ.",
+            )
+            return
+        run_id = self.selected_run_id
+        if run_id is None:
+            messagebox.showinfo("Chưa chọn phiên", "Chọn một phiên crawl trước.")
+            return
+        store = CrawlResultStore()
+        try:
+            if store.get_run_summary(run_id) is None:
+                messagebox.showwarning("Không thấy phiên", "Phiên này không còn trong DB.")
+                self.refresh_run_history()
+                return
+            self._load_run_from_store(store, run_id)
+        finally:
+            store.close()
+        self.refresh_run_history()
+        self.log(f"Đã tải phiên crawl #{run_id}.")
+
+    def rename_selected_run(self) -> None:
+        run_id = self.selected_run_id
+        if run_id is None:
+            messagebox.showinfo("Chưa chọn phiên", "Chọn một phiên crawl trước.")
+            return
+        name = simpledialog.askstring("Đổi tên phiên", "Tên mới:")
+        if name is None:
+            return
+        store = CrawlResultStore()
+        try:
+            store.rename_run(run_id, name)
+        finally:
+            store.close()
+        self.refresh_run_history()
+        self.log(f"Đã đổi tên phiên #{run_id}.")
+
+    def delete_selected_run(self) -> None:
+        run_id = self.selected_run_id
+        if run_id is None:
+            messagebox.showinfo("Chưa chọn phiên", "Chọn một phiên crawl trước.")
+            return
+        if not messagebox.askyesno(
+            "Xóa phiên crawl",
+            f"Ẩn phiên #{run_id} khỏi danh sách? Dữ liệu sẽ được soft-delete trong DB.",
+        ):
+            return
+        store = CrawlResultStore()
+        try:
+            store.soft_delete_run(run_id)
+        finally:
+            store.close()
+        if self.active_run_id == run_id:
+            self.active_run_id = None
+            self.results.clear()
+            self.table.delete(*self.table.get_children())
+        self.selected_run_id = None
+        self.refresh_run_history()
+        self.log(f"Đã xóa phiên #{run_id} khỏi danh sách.")
+
+    def _save_active_result(self, index: int, result: KeywordResult) -> None:
+        if self.active_run_id is None:
+            return
+        store = CrawlResultStore()
+        try:
+            store.save_keyword_result(
+                run_id=self.active_run_id,
+                row_index=index,
+                result=result,
+            )
+        finally:
+            store.close()
+
+    @staticmethod
+    def _run_status_label(status: str) -> str:
+        labels = {
+            "completed": "Hoàn tất",
+            "running": "Đang chạy",
+            "error": "Lỗi",
+        }
+        return labels.get(status, status or "")
 
     def _append_log_lines(self, messages: list[str]) -> None:
         now = datetime.now().strftime("%H:%M:%S")

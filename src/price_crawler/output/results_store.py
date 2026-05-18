@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+
+from price_crawler.core.models import CrawlResult, KeywordResult
+
+_DEFAULT_DB_DIR = Path("data")
+_DEFAULT_DB_NAME = "crawl_results.sqlite3"
+_SCHEMA_VERSION = "2"
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS crawl_runs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at      TEXT NOT NULL,
+    completed_at    TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'running',
+    total_keywords  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS keyword_results (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          INTEGER NOT NULL,
+    row_index       INTEGER NOT NULL,
+    keyword         TEXT NOT NULL,
+    completed_at    TEXT NOT NULL DEFAULT '',
+    elapsed_seconds REAL,
+    results_json    TEXT NOT NULL DEFAULT '[]',
+    updated_at      TEXT NOT NULL,
+    UNIQUE(run_id, row_index),
+    FOREIGN KEY(run_id) REFERENCES crawl_runs(id)
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    id: int
+    name: str
+    started_at: str
+    completed_at: str
+    status: str
+    total_keywords: int
+    completed_keywords: int
+    mode: str
+    domain_count: int
+    note: str
+    export_path: str
+
+
+class CrawlResultStore:
+    """SQLite repository for crawl results shown by the desktop UI."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        if path is None:
+            path = _DEFAULT_DB_DIR / _DEFAULT_DB_NAME
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.path)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(_SCHEMA_SQL)
+        self._migrate()
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # ── Settings persistence ─────────────────────────────────────
+    def save_setting(self, key: str, value: str) -> None:
+        self._conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        self._conn.commit()
+
+    def load_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self._conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?", (key,)
+        ).fetchone()
+        return row["value"] if row else default
+
+    def load_all_settings(self) -> dict[str, str]:
+        rows = self._conn.execute("SELECT key, value FROM app_settings").fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def create_run(
+        self,
+        *,
+        total_keywords: int,
+        name: str = "",
+        mode: str = "",
+        domain_count: int = 0,
+        config_json: str = "{}",
+        input_hash: str = "",
+        app_version: str = "",
+    ) -> int:
+        now = _now()
+        cursor = self._conn.execute(
+            """
+            INSERT INTO crawl_runs(
+                started_at, status, total_keywords, name, mode, domain_count,
+                config_json, input_hash, app_version
+            )
+            VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now,
+                total_keywords,
+                name.strip(),
+                mode.strip(),
+                max(0, domain_count),
+                config_json or "{}",
+                input_hash.strip(),
+                app_version.strip(),
+            ),
+        )
+        self._conn.commit()
+        return int(cursor.lastrowid)
+
+    def finish_run(self, run_id: int, *, status: str = "completed") -> None:
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET completed_at = ?, status = ?,
+                completed_keywords = (
+                    SELECT COUNT(*) FROM keyword_results WHERE run_id = ?
+                )
+            WHERE id = ?
+            """,
+            (_now(), status, run_id, run_id),
+        )
+        self._conn.commit()
+
+    def save_keyword_result(
+        self,
+        *,
+        run_id: int,
+        row_index: int,
+        result: KeywordResult,
+    ) -> None:
+        payload = json.dumps(
+            [asdict(item) for item in result.results],
+            ensure_ascii=False,
+        )
+        self._conn.execute(
+            """
+            INSERT INTO keyword_results(
+                run_id, row_index, keyword, completed_at, elapsed_seconds,
+                results_json, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id, row_index) DO UPDATE SET
+                keyword = excluded.keyword,
+                completed_at = excluded.completed_at,
+                elapsed_seconds = excluded.elapsed_seconds,
+                results_json = excluded.results_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                run_id,
+                row_index,
+                result.keyword,
+                result.completed_at or "",
+                result.elapsed_seconds,
+                payload,
+                _now(),
+            ),
+        )
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET completed_keywords = (
+                SELECT COUNT(*) FROM keyword_results WHERE run_id = ?
+            )
+            WHERE id = ?
+            """,
+            (run_id, run_id),
+        )
+        self._conn.commit()
+
+    def list_runs(self, *, limit: int = 50, include_deleted: bool = False) -> list[RunSummary]:
+        where = "" if include_deleted else "WHERE deleted_at = ''"
+        rows = self._conn.execute(
+            f"""
+            SELECT id, name, started_at, completed_at, status, total_keywords,
+                   completed_keywords, mode, domain_count, note, export_path
+            FROM crawl_runs
+            {where}
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (max(1, limit),),
+        ).fetchall()
+        return [self._row_to_run_summary(row) for row in rows]
+
+    def get_run_summary(self, run_id: int) -> RunSummary | None:
+        row = self._conn.execute(
+            """
+            SELECT id, name, started_at, completed_at, status, total_keywords,
+                   completed_keywords, mode, domain_count, note, export_path
+            FROM crawl_runs
+            WHERE id = ? AND deleted_at = ''
+            """,
+            (run_id,),
+        ).fetchone()
+        return self._row_to_run_summary(row) if row else None
+
+    def load_run(self, run_id: int) -> list[tuple[int, KeywordResult]]:
+        rows = self._conn.execute(
+            """
+            SELECT row_index, keyword, completed_at, elapsed_seconds, results_json
+            FROM keyword_results
+            WHERE run_id = ?
+            ORDER BY row_index ASC
+            """,
+            (run_id,),
+        ).fetchall()
+        return [self._row_to_keyword_result(row) for row in rows]
+
+    def load_latest_run(self) -> list[tuple[int, KeywordResult]]:
+        run = self._conn.execute(
+            """
+            SELECT id FROM crawl_runs
+            WHERE deleted_at = ''
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if run is None:
+            return []
+        return self.load_run(int(run["id"]))
+
+    def rename_run(self, run_id: int, name: str) -> None:
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET name = ?
+            WHERE id = ?
+            """,
+            (name.strip(), run_id),
+        )
+        self._conn.commit()
+
+    def update_run_note(self, run_id: int, note: str) -> None:
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET note = ?
+            WHERE id = ?
+            """,
+            (note.strip(), run_id),
+        )
+        self._conn.commit()
+
+    def set_run_export_path(self, run_id: int, export_path: str) -> None:
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET export_path = ?
+            WHERE id = ?
+            """,
+            (export_path.strip(), run_id),
+        )
+        self._conn.commit()
+
+    def soft_delete_run(self, run_id: int) -> None:
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET deleted_at = ?
+            WHERE id = ?
+            """,
+            (_now(), run_id),
+        )
+        self._conn.commit()
+
+    def clear_all_runs(self) -> None:
+        self._conn.execute("UPDATE crawl_runs SET deleted_at = ? WHERE deleted_at = ''", (_now(),))
+        self._conn.commit()
+
+    def _migrate(self) -> None:
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """
+        )
+        self._ensure_columns(
+            "crawl_runs",
+            {
+                "name": "TEXT NOT NULL DEFAULT ''",
+                "mode": "TEXT NOT NULL DEFAULT ''",
+                "domain_count": "INTEGER NOT NULL DEFAULT 0",
+                "completed_keywords": "INTEGER NOT NULL DEFAULT 0",
+                "config_json": "TEXT NOT NULL DEFAULT '{}'",
+                "input_hash": "TEXT NOT NULL DEFAULT ''",
+                "note": "TEXT NOT NULL DEFAULT ''",
+                "app_version": "TEXT NOT NULL DEFAULT ''",
+                "export_path": "TEXT NOT NULL DEFAULT ''",
+                "deleted_at": "TEXT NOT NULL DEFAULT ''",
+            },
+        )
+        self._conn.execute(
+            """
+            UPDATE crawl_runs
+            SET completed_keywords = (
+                SELECT COUNT(*) FROM keyword_results
+                WHERE keyword_results.run_id = crawl_runs.id
+            )
+            WHERE completed_keywords = 0
+            """
+        )
+        self._conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?)",
+            (_SCHEMA_VERSION,),
+        )
+
+    def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
+        existing = {
+            str(row["name"])
+            for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for name, ddl in columns.items():
+            if name not in existing:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+    @staticmethod
+    def _row_to_run_summary(row: sqlite3.Row) -> RunSummary:
+        return RunSummary(
+            id=int(row["id"]),
+            name=str(row["name"] or ""),
+            started_at=str(row["started_at"] or ""),
+            completed_at=str(row["completed_at"] or ""),
+            status=str(row["status"] or ""),
+            total_keywords=int(row["total_keywords"] or 0),
+            completed_keywords=int(row["completed_keywords"] or 0),
+            mode=str(row["mode"] or ""),
+            domain_count=int(row["domain_count"] or 0),
+            note=str(row["note"] or ""),
+            export_path=str(row["export_path"] or ""),
+        )
+
+    @staticmethod
+    def _row_to_keyword_result(row: sqlite3.Row) -> tuple[int, KeywordResult]:
+        try:
+            raw_results = json.loads(row["results_json"] or "[]")
+        except json.JSONDecodeError:
+            raw_results = []
+        results = [
+            CrawlResult(
+                url=str(item.get("url", "")),
+                price=str(item.get("price", "")),
+                status=str(item.get("status", "")),
+                error=item.get("error"),
+                evidence=str(item.get("evidence", "")),
+                confidence=float(item.get("confidence", 0.0) or 0.0),
+                warning=str(item.get("warning", "")),
+            )
+            for item in raw_results
+            if isinstance(item, dict)
+        ]
+        return int(row["row_index"]), KeywordResult(
+            keyword=str(row["keyword"]),
+            results=results,
+            elapsed_seconds=row["elapsed_seconds"],
+            completed_at=str(row["completed_at"] or ""),
+        )
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
