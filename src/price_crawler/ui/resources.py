@@ -26,6 +26,34 @@ class ResourceSnapshot:
             f"process {self.process_count}"
         )
 
+    def user_status(self) -> str:
+        if self.process_memory_mb > 2048:
+            return "Trình duyệt dùng nhiều RAM, cân nhắc dừng và chạy batch nhỏ hơn"
+        if self.system_cpu_percent > 85 or self.process_cpu_percent > 85:
+            return "Máy đang tải cao, nên giảm tốc độ cào"
+        return "Tốc độ ổn định"
+
+    def detail_lines(self) -> list[str]:
+        return [
+            f"App + browser CPU: {self.process_cpu_percent:.0f}%",
+            f"App + browser RAM: {self.process_memory_mb:.0f} MB",
+            f"Máy CPU: {self.system_cpu_percent:.0f}%",
+            f"Máy RAM: {self.system_memory_percent:.0f}%",
+            f"Số process liên quan: {self.process_count}",
+        ]
+
+
+def resource_user_status(snapshot: ResourceSnapshot | None) -> str:
+    if snapshot is None:
+        return "Hiệu năng: chưa có dữ liệu chi tiết"
+    return snapshot.user_status()
+
+
+def resource_detail_text(snapshot: ResourceSnapshot | None) -> str:
+    if snapshot is None:
+        return "Chưa có dữ liệu hiệu năng. Cài psutil để xem CPU/RAM chi tiết."
+    return "\n".join(snapshot.detail_lines())
+
 
 class ResourceMonitor:
     """Monitor the app process plus child browser processes."""

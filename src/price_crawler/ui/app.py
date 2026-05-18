@@ -36,7 +36,12 @@ from price_crawler.extractors.price import format_vnd
 from price_crawler.output.excel import ExcelWriter
 from price_crawler.output.results_store import CrawlResultStore, ResultQuery
 from price_crawler.services.crawl import run_crawl_job
-from price_crawler.ui.resources import ResourceMonitor
+from price_crawler.ui.resources import (
+    ResourceMonitor,
+    ResourceSnapshot,
+    resource_detail_text,
+    resource_user_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -343,6 +348,7 @@ class PriceCrawlerApp(ctk.CTk):
         self.last_export_path = ""
         self.table_result_count = self._load_table_result_count_setting()
         self.resource_monitor = ResourceMonitor()
+        self._last_resource_snapshot: ResourceSnapshot | None = None
         self.worker_event_queue: mp.Queue | None = None
         self._log_line_count = 0
         self._activity_line_count = 0
@@ -561,8 +567,23 @@ class PriceCrawlerApp(ctk.CTk):
         self.status_label = ctk.CTkLabel(footer, text="Trạng thái: sẵn sàng", anchor="w")
         self.status_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(4, 0))
 
-        self.resource_label = ctk.CTkLabel(footer, text="Tài nguyên: đang đo...", anchor="w")
-        self.resource_label.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 0))
+        performance_row = ctk.CTkFrame(footer, fg_color="transparent")
+        performance_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 0))
+        performance_row.grid_columnconfigure(0, weight=1)
+        self.resource_label = ctk.CTkLabel(
+            performance_row,
+            text="Hiệu năng: đang đo...",
+            anchor="w",
+        )
+        self.resource_label.grid(row=0, column=0, sticky="ew")
+        ctk.CTkButton(
+            performance_row,
+            text="Chi tiết hiệu năng",
+            width=128,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.show_performance_details,
+        ).grid(row=0, column=1, sticky="e")
 
         activity_header = ctk.CTkFrame(footer, fg_color="transparent")
         activity_header.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 0))
@@ -1890,12 +1911,26 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _refresh_resources(self) -> None:
         snapshot = self.resource_monitor.sample()
-        if snapshot is None:
-            text = "Tài nguyên: cần cài psutil để đo CPU/RAM app và browser"
-        else:
-            text = snapshot.label()
-        self.resource_label.configure(text=text)
+        self._last_resource_snapshot = snapshot
+        self.resource_label.configure(text=f"Hiệu năng: {resource_user_status(snapshot)}")
         self.after(1000, self._refresh_resources)
+
+    def show_performance_details(self) -> None:
+        popup = ctk.CTkToplevel(self)
+        popup.title("Chi tiết hiệu năng")
+        popup.geometry("460x260")
+        popup.minsize(420, 220)
+        popup.transient(self)
+        popup.grid_columnconfigure(0, weight=1)
+        popup.grid_rowconfigure(1, weight=1)
+        ctk.CTkLabel(
+            popup,
+            text=resource_user_status(self._last_resource_snapshot),
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
+        box = ctk.CTkTextbox(popup, wrap="word")
+        box.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
+        box.insert("end", resource_detail_text(self._last_resource_snapshot))
 
     def _table_domains_from_input(self, raw_domains: str) -> list[str]:
         if not raw_domains.strip():
