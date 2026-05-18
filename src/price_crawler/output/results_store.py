@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 
 from price_crawler.core.models import CrawlResult, KeywordResult
+from price_crawler.core.price_quality import parse_price_value
+from price_crawler.core.result_grouping import result_domain, summarize_keyword_result
 
 _DEFAULT_DB_DIR = Path("data")
 _DEFAULT_DB_NAME = "crawl_results.sqlite3"
@@ -54,6 +56,25 @@ class RunSummary:
     domain_count: int
     note: str
     export_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResultQuery:
+    search: str = ""
+    status: str = "all"
+    domain: str = ""
+    warning_only: bool = False
+    manual_only: bool = False
+    sort_key: str = "row_index"
+    sort_desc: bool = False
+    limit: int = 200
+    offset: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ResultPage:
+    rows: list[tuple[int, KeywordResult]]
+    total: int
 
 
 class CrawlResultStore:
@@ -226,6 +247,25 @@ class CrawlResultStore:
         ).fetchall()
         return [self._row_to_keyword_result(row) for row in rows]
 
+    def query_run_results(self, run_id: int, query: ResultQuery | None = None) -> ResultPage:
+        query = query or ResultQuery()
+        rows = self.load_run(run_id)
+        filtered = [row for row in rows if _matches_query(row, query)]
+        filtered.sort(key=lambda row: _sort_value(row, query.sort_key), reverse=query.sort_desc)
+        total = len(filtered)
+        limit = max(1, query.limit)
+        offset = max(0, query.offset)
+        return ResultPage(rows=filtered[offset : offset + limit], total=total)
+
+    def list_domains_for_run(self, run_id: int) -> list[str]:
+        domains: set[str] = set()
+        for _index, result in self.load_run(run_id):
+            for item in result.results:
+                domain = result_domain(item)
+                if domain:
+                    domains.add(domain)
+        return sorted(domains)
+
     def load_latest_run(self) -> list[tuple[int, KeywordResult]]:
         run = self._conn.execute(
             """
@@ -376,6 +416,102 @@ class CrawlResultStore:
             elapsed_seconds=row["elapsed_seconds"],
             completed_at=str(row["completed_at"] or ""),
         )
+
+
+def _matches_query(row: tuple[int, KeywordResult], query: ResultQuery) -> bool:
+    _index, result = row
+    items = result.results
+    if query.domain:
+        domain = query.domain.lower().removeprefix("www.")
+        items = [
+            item
+            for item in items
+            if result_domain(item).lower().removeprefix("www.") == domain
+        ]
+        if not items:
+            return False
+
+    if query.status != "all" and not _matches_status(result, items, query.status):
+        return False
+
+    if query.warning_only and not any(item.warning for item in items):
+        return False
+
+    if query.manual_only and not any(_is_manual_item(item) for item in items):
+        return False
+
+    needle = query.search.strip().lower()
+    if needle and needle not in _search_blob(result, items):
+        return False
+
+    return True
+
+
+def _matches_status(result: KeywordResult, items: list[CrawlResult], status: str) -> bool:
+    if status == "has_price":
+        return any(parse_price_value(item.price) is not None for item in items)
+    if status == "not_found":
+        return any("not_found" in item.status or "không" in item.price.lower() for item in items)
+    if status == "blocked":
+        return any("blocked" in item.status for item in items)
+    if status == "error":
+        return any("error" in item.status or item.error for item in items)
+    if status == "contact":
+        return any("contact" in item.status or "liên hệ" in item.price.lower() for item in items)
+    if status == "warning":
+        return any(item.warning for item in items)
+    return status in _search_blob(result, items)
+
+
+def _search_blob(result: KeywordResult, items: list[CrawlResult]) -> str:
+    parts = [result.keyword, result.completed_at or ""]
+    for item in items:
+        parts.extend(
+            [
+                item.url,
+                result_domain(item),
+                item.price,
+                item.status,
+                item.error or "",
+                item.evidence,
+                item.warning,
+            ]
+        )
+    return " ".join(parts).lower()
+
+
+def _sort_value(row: tuple[int, KeywordResult], sort_key: str) -> tuple[int, object]:
+    index, result = row
+    if sort_key == "row_index":
+        return (0, index)
+    if sort_key == "keyword":
+        return (0, result.keyword.lower())
+    if sort_key == "time":
+        return (0, result.completed_at or "")
+    if sort_key.startswith("price"):
+        item = _summary_item_for_sort(result, sort_key)
+        price = parse_price_value(item.price) if item is not None else None
+        return (1, 0) if price is None else (0, price)
+    if sort_key.startswith("domain"):
+        item = _summary_item_for_sort(result, sort_key)
+        return (0, (item.url if item is not None else "").lower())
+    return (0, index)
+
+
+def _summary_item_for_sort(result: KeywordResult, sort_key: str) -> CrawlResult | None:
+    try:
+        slot = int(sort_key.removeprefix("price").removeprefix("domain")) - 1
+    except ValueError:
+        slot = 0
+    summaries = summarize_keyword_result(result, max_domains=max(slot + 1, 1))
+    if slot < 0 or slot >= len(summaries):
+        return None
+    return summaries[slot].primary
+
+
+def _is_manual_item(item: CrawlResult) -> bool:
+    text = f"{item.evidence} {item.warning}".lower()
+    return "manual" in text
 
 
 def _now() -> str:

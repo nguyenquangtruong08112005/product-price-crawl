@@ -1,5 +1,5 @@
 from price_crawler.core.models import CrawlResult, KeywordResult
-from price_crawler.output.results_store import CrawlResultStore
+from price_crawler.output.results_store import CrawlResultStore, ResultQuery
 
 
 def test_results_store_loads_latest_run(tmp_path):
@@ -155,5 +155,97 @@ def test_results_store_migrates_existing_v1_database(tmp_path):
         assert run.completed_keywords == 1
         assert run.name == ""
         assert store.load_run(1)[0][1].keyword == "legacy"
+    finally:
+        store.close()
+
+
+def test_results_store_queries_filter_sort_and_paginate(tmp_path):
+    store = CrawlResultStore(tmp_path / "results.sqlite3")
+    try:
+        run_id = store.create_run(total_keywords=4)
+        rows = [
+            (
+                1,
+                KeywordResult(
+                    keyword="canon 246dw",
+                    results=[
+                        CrawlResult(
+                            url="https://hacom.vn/may-in-canon-lbp-246dw",
+                            price="7899000",
+                            status="ok",
+                        )
+                    ],
+                ),
+            ),
+            (
+                2,
+                KeywordResult(
+                    keyword="brother 7640dw",
+                    results=[
+                        CrawlResult(
+                            url="https://shop.test/brother-7640dw",
+                            price="250000",
+                            status="ok",
+                            warning="outlier_low",
+                        )
+                    ],
+                ),
+            ),
+            (
+                3,
+                KeywordResult(
+                    keyword="manual row",
+                    results=[
+                        CrawlResult(
+                            url="https://manual.local/item",
+                            price="6200000",
+                            status="ok",
+                            evidence="manual_ui_edit",
+                            warning="manual_edit",
+                        )
+                    ],
+                ),
+            ),
+            (
+                4,
+                KeywordResult(
+                    keyword="missing",
+                    results=[
+                        CrawlResult(
+                            url="https://blocked.test/item",
+                            price="Không có sản phẩm",
+                            status="not_found",
+                        )
+                    ],
+                ),
+            ),
+        ]
+        for index, result in rows:
+            store.save_keyword_result(run_id=run_id, row_index=index, result=result)
+
+        assert store.query_run_results(run_id, ResultQuery(search="hacom")).total == 1
+        assert store.query_run_results(run_id, ResultQuery(domain="shop.test")).rows[0][0] == 2
+        assert store.query_run_results(run_id, ResultQuery(warning_only=True)).total == 2
+        assert store.query_run_results(run_id, ResultQuery(manual_only=True)).rows[0][0] == 3
+        assert store.query_run_results(run_id, ResultQuery(status="not_found")).rows[0][0] == 4
+
+        by_keyword = store.query_run_results(
+            run_id,
+            ResultQuery(sort_key="keyword", sort_desc=True),
+        )
+        assert [result.keyword for _index, result in by_keyword.rows][:2] == [
+            "missing",
+            "manual row",
+        ]
+
+        by_price = store.query_run_results(run_id, ResultQuery(sort_key="price1"))
+        assert [index for index, _result in by_price.rows[:3]] == [2, 3, 1]
+
+        page = store.query_run_results(
+            run_id,
+            ResultQuery(sort_key="row_index", limit=2, offset=2),
+        )
+        assert page.total == 4
+        assert [index for index, _result in page.rows] == [3, 4]
     finally:
         store.close()

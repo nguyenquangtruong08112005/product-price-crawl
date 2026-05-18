@@ -29,13 +29,12 @@ from price_crawler.core.logging_config import log_file_path, setup_logging
 from price_crawler.core.models import STATUS_OK, CrawlResult, KeywordResult
 from price_crawler.core.paths import configure_playwright_browser_path
 from price_crawler.core.result_grouping import (
-    infer_result_domains,
     result_domain,
     summarize_keyword_result,
 )
 from price_crawler.extractors.price import format_vnd
 from price_crawler.output.excel import ExcelWriter
-from price_crawler.output.results_store import CrawlResultStore
+from price_crawler.output.results_store import CrawlResultStore, ResultQuery
 from price_crawler.services.crawl import run_crawl_job
 from price_crawler.ui.resources import ResourceMonitor
 
@@ -68,6 +67,16 @@ WORKER_EVENT_LOG = "log"
 WORKER_EVENT_RESULT = "result"
 WORKER_EVENT_DONE = "done"
 WORKER_EVENT_ERROR = "error"
+STATUS_FILTERS = {
+    "Tất cả": "all",
+    "Có giá": "has_price",
+    "Không tìm thấy": "not_found",
+    "Bị chặn": "blocked",
+    "Lỗi": "error",
+    "Liên hệ": "contact",
+    "Outlier/cảnh báo": "warning",
+}
+PAGE_SIZE_OPTIONS = ["50", "100", "200", "500"]
 
 
 def _domain_slot_index_from_column(
@@ -271,6 +280,12 @@ class PriceCrawlerApp(ctk.CTk):
         self.table_domains: list[str] = []
         self.active_run_id: int | None = None
         self.selected_run_id: int | None = None
+        self.total_filtered_rows = 0
+        self.page_size = 200
+        self.page_index = 0
+        self.sort_key = "row_index"
+        self.sort_desc = False
+        self._loading_from_store = False
         self.table_result_count = self._load_table_result_count_setting()
         self.resource_monitor = ResourceMonitor()
         self.worker_event_queue: mp.Queue | None = None
@@ -283,11 +298,12 @@ class PriceCrawlerApp(ctk.CTk):
 
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
         self._build_run_history_sidebar()
         self._build_header()
         self._build_input_area()
+        self._build_filter_row()
         self._build_table()
         self._build_footer()
 
@@ -402,7 +418,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _build_table(self) -> None:
         table_frame = ctk.CTkFrame(self)
-        table_frame.grid(row=2, column=1, sticky="nsew", padx=20, pady=(0, 10))
+        table_frame.grid(row=3, column=1, sticky="nsew", padx=20, pady=(0, 10))
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
 
@@ -422,9 +438,9 @@ class PriceCrawlerApp(ctk.CTk):
         )
         self.table.grid(row=0, column=0, sticky="nsew")
 
-        self.table.heading("stt", text="STT")
-        self.table.heading("keyword", text="Từ khóa")
-        self.table.heading("time", text="Thời gian")
+        self.table.heading("stt", text="STT", command=lambda: self.sort_by("row_index"))
+        self.table.heading("keyword", text="Từ khóa", command=lambda: self.sort_by("keyword"))
+        self.table.heading("time", text="Thời gian", command=lambda: self.sort_by("time"))
         self.table.column("stt", width=58, anchor="center", stretch=False)
         self.table.column("keyword", width=180, anchor="w", stretch=False)
         self.table.column("time", width=95, anchor="center", stretch=False)
@@ -450,21 +466,52 @@ class PriceCrawlerApp(ctk.CTk):
 
     def _build_footer(self) -> None:
         footer = ctk.CTkFrame(self)
-        footer.grid(row=3, column=1, sticky="ew", padx=20, pady=(0, 20))
+        footer.grid(row=4, column=1, sticky="ew", padx=20, pady=(0, 20))
         footer.grid_columnconfigure(0, weight=1)
 
+        page_bar = ctk.CTkFrame(footer, fg_color="transparent")
+        page_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        page_bar.grid_columnconfigure(3, weight=1)
+        ctk.CTkButton(
+            page_bar,
+            text="<",
+            width=34,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.previous_page,
+        ).grid(row=0, column=0, padx=(0, 6))
+        self.page_label = ctk.CTkLabel(page_bar, text="Trang 0 / 0")
+        self.page_label.grid(row=0, column=1, padx=(0, 6))
+        ctk.CTkButton(
+            page_bar,
+            text=">",
+            width=34,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.next_page,
+        ).grid(row=0, column=2, padx=(0, 12))
+        ctk.CTkLabel(page_bar, text="Dòng/trang").grid(row=0, column=4, padx=(0, 6))
+        self.page_size_var = ctk.StringVar(value=str(self.page_size))
+        self.page_size_var.trace_add("write", lambda *_args: self._page_size_changed())
+        ctk.CTkOptionMenu(
+            page_bar,
+            variable=self.page_size_var,
+            values=PAGE_SIZE_OPTIONS,
+            width=86,
+        ).grid(row=0, column=5)
+
         self.status_label = ctk.CTkLabel(footer, text="Trạng thái: sẵn sàng", anchor="w")
-        self.status_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        self.status_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(4, 0))
 
         self.resource_label = ctk.CTkLabel(footer, text="Tài nguyên: đang đo...", anchor="w")
-        self.resource_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 0))
+        self.resource_label.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 0))
 
         self.log_box = ctk.CTkTextbox(footer, height=92, wrap="word")
-        self.log_box.grid(row=2, column=0, sticky="ew", padx=12, pady=(8, 12))
+        self.log_box.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 12))
 
     def _build_run_history_sidebar(self) -> None:
         sidebar = ctk.CTkFrame(self, width=270)
-        sidebar.grid(row=0, column=0, rowspan=4, sticky="nsw", padx=(16, 0), pady=18)
+        sidebar.grid(row=0, column=0, rowspan=5, sticky="nsw", padx=(16, 0), pady=18)
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
         sidebar.grid_rowconfigure(3, weight=1)
@@ -540,6 +587,72 @@ class PriceCrawlerApp(ctk.CTk):
             hover_color="#7C2D12",
             command=self.delete_selected_run,
         ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+    def _build_filter_row(self) -> None:
+        panel = ctk.CTkFrame(self)
+        panel.grid(row=2, column=1, sticky="ew", padx=20, pady=(0, 10))
+        panel.grid_columnconfigure(1, weight=2)
+        panel.grid_columnconfigure(5, weight=1)
+
+        self.filter_search_var = ctk.StringVar()
+        self.filter_status_var = ctk.StringVar(value="Tất cả")
+        self.filter_domain_var = ctk.StringVar(value="Tất cả")
+        self.filter_warning_var = ctk.BooleanVar(value=False)
+        self.filter_manual_var = ctk.BooleanVar(value=False)
+
+        for var in (
+            self.filter_search_var,
+            self.filter_status_var,
+            self.filter_domain_var,
+            self.filter_warning_var,
+            self.filter_manual_var,
+        ):
+            var.trace_add("write", lambda *_args: self.apply_filters(reset_page=True))
+
+        ctk.CTkLabel(panel, text="Tìm kiếm").grid(row=0, column=0, padx=(12, 6), pady=8)
+        ctk.CTkEntry(
+            panel,
+            textvariable=self.filter_search_var,
+            placeholder_text="keyword, domain, URL, giá, trạng thái...",
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=8)
+
+        ctk.CTkLabel(panel, text="Trạng thái").grid(row=0, column=2, padx=(0, 6), pady=8)
+        ctk.CTkOptionMenu(
+            panel,
+            variable=self.filter_status_var,
+            values=list(STATUS_FILTERS),
+            width=140,
+        ).grid(row=0, column=3, padx=(0, 10), pady=8)
+
+        ctk.CTkLabel(panel, text="Domain").grid(row=0, column=4, padx=(0, 6), pady=8)
+        self.filter_domain_menu = ctk.CTkOptionMenu(
+            panel,
+            variable=self.filter_domain_var,
+            values=["Tất cả"],
+            width=160,
+        )
+        self.filter_domain_menu.grid(row=0, column=5, sticky="ew", padx=(0, 10), pady=8)
+
+        ctk.CTkCheckBox(
+            panel,
+            text="Chỉ cảnh báo",
+            variable=self.filter_warning_var,
+            width=110,
+        ).grid(row=0, column=6, padx=(0, 8), pady=8)
+        ctk.CTkCheckBox(
+            panel,
+            text="Chỉ sửa tay",
+            variable=self.filter_manual_var,
+            width=100,
+        ).grid(row=0, column=7, padx=(0, 8), pady=8)
+        ctk.CTkButton(
+            panel,
+            text="Xóa lọc",
+            width=82,
+            fg_color="#666666",
+            hover_color="#555555",
+            command=self.clear_filters,
+        ).grid(row=0, column=8, padx=(0, 12), pady=8)
 
     def choose_output(self) -> None:
         selected = filedialog.asksaveasfilename(
@@ -852,7 +965,7 @@ class PriceCrawlerApp(ctk.CTk):
 
     def update_result_row(self, index: int, result: KeywordResult) -> None:
         self.results[index] = result
-        if self.active_run_id is not None:
+        if self.active_run_id is not None and not self._loading_from_store:
             self._save_active_result(index, result)
         values = [index, result.keyword, result.completed_at or ""]
         summaries = summarize_keyword_result(
@@ -1200,18 +1313,145 @@ class PriceCrawlerApp(ctk.CTk):
         self.refresh_run_history()
 
     def _load_run_from_store(self, store: CrawlResultStore, run_id: int) -> None:
-        rows = store.load_run(run_id)
-        self.results.clear()
-        self.table.delete(*self.table.get_children())
         self.active_run_id = run_id
         self.selected_run_id = run_id
-        for index, result in rows:
-            self.results[index] = result
-        domains = infer_result_domains(
-            [self.results[index] for index in sorted(self.results)],
-            max_domains=self.table_result_count,
-        )
+        domains = store.list_domains_for_run(run_id)[: self.table_result_count]
         self._configure_table_columns(domains)
+        self._refresh_domain_filter(domains)
+        self.page_index = 0
+        self.reload_active_run_page(store=store)
+
+    def reload_active_run_page(self, *, store: CrawlResultStore | None = None) -> None:
+        if self.active_run_id is None:
+            self._update_page_label()
+            return
+        owns_store = store is None
+        if store is None:
+            store = CrawlResultStore()
+        try:
+            page = store.query_run_results(self.active_run_id, self._current_result_query())
+        finally:
+            if owns_store:
+                store.close()
+        self.total_filtered_rows = page.total
+        self.results.clear()
+        self.table.delete(*self.table.get_children())
+        self._loading_from_store = True
+        try:
+            for index, result in page.rows:
+                self.results[index] = result
+                self.update_result_row(index, result)
+        finally:
+            self._loading_from_store = False
+        self._update_page_label()
+        self.status_label.configure(
+            text=(
+                f"Trạng thái: đang xem {len(self.results)}/{self.total_filtered_rows} "
+                f"dòng đã lọc"
+            )
+        )
+
+    def _current_result_query(self) -> ResultQuery:
+        status_label = (
+            self.filter_status_var.get()
+            if hasattr(self, "filter_status_var")
+            else "Tất cả"
+        )
+        domain_label = (
+            self.filter_domain_var.get()
+            if hasattr(self, "filter_domain_var")
+            else "Tất cả"
+        )
+        domain = "" if domain_label == "Tất cả" else domain_label
+        warning_only = (
+            bool(self.filter_warning_var.get())
+            if hasattr(self, "filter_warning_var")
+            else False
+        )
+        manual_only = (
+            bool(self.filter_manual_var.get())
+            if hasattr(self, "filter_manual_var")
+            else False
+        )
+        return ResultQuery(
+            search=self.filter_search_var.get() if hasattr(self, "filter_search_var") else "",
+            status=STATUS_FILTERS.get(status_label, "all"),
+            domain=domain,
+            warning_only=warning_only,
+            manual_only=manual_only,
+            sort_key=self.sort_key,
+            sort_desc=self.sort_desc,
+            limit=self.page_size,
+            offset=self.page_index * self.page_size,
+        )
+
+    def _refresh_domain_filter(self, domains: list[str]) -> None:
+        if not hasattr(self, "filter_domain_menu"):
+            return
+        values = ["Tất cả", *domains]
+        current = self.filter_domain_var.get()
+        self.filter_domain_menu.configure(values=values)
+        if current not in values:
+            self.filter_domain_var.set("Tất cả")
+
+    def apply_filters(self, *, reset_page: bool = False) -> None:
+        if reset_page:
+            self.page_index = 0
+        self.reload_active_run_page()
+
+    def clear_filters(self) -> None:
+        self.filter_search_var.set("")
+        self.filter_status_var.set("Tất cả")
+        self.filter_domain_var.set("Tất cả")
+        self.filter_warning_var.set(False)
+        self.filter_manual_var.set(False)
+        self.page_index = 0
+        self.reload_active_run_page()
+
+    def sort_by(self, sort_key: str) -> None:
+        if self.sort_key == sort_key:
+            self.sort_desc = not self.sort_desc
+        else:
+            self.sort_key = sort_key
+            self.sort_desc = False
+        self.page_index = 0
+        self.reload_active_run_page()
+
+    def next_page(self) -> None:
+        max_page = self._max_page_index()
+        if self.page_index < max_page:
+            self.page_index += 1
+            self.reload_active_run_page()
+
+    def previous_page(self) -> None:
+        if self.page_index > 0:
+            self.page_index -= 1
+            self.reload_active_run_page()
+
+    def _page_size_changed(self) -> None:
+        try:
+            self.page_size = int(self.page_size_var.get())
+        except (AttributeError, ValueError):
+            self.page_size = 200
+        self.page_index = 0
+        self.reload_active_run_page()
+
+    def _max_page_index(self) -> int:
+        if self.total_filtered_rows <= 0:
+            return 0
+        return max(0, (self.total_filtered_rows - 1) // self.page_size)
+
+    def _update_page_label(self) -> None:
+        if not hasattr(self, "page_label"):
+            return
+        total_pages = self._max_page_index() + 1 if self.total_filtered_rows else 0
+        current_page = self.page_index + 1 if self.total_filtered_rows else 0
+        self.page_label.configure(
+            text=f"Trang {current_page} / {total_pages} ({self.total_filtered_rows} dòng)"
+        )
+
+    def _render_current_results(self) -> None:
+        self.table.delete(*self.table.get_children())
         for index in sorted(self.results):
             self.update_result_row(index, self.results[index])
 
@@ -1389,8 +1629,16 @@ class PriceCrawlerApp(ctk.CTk):
 
         for idx in range(1, self.table_result_count + 1):
             label = labels[idx - 1] if idx <= len(labels) else f"Domain {idx}"
-            self.table.heading(f"web{idx}", text=label)
-            self.table.heading(f"price{idx}", text=f"Giá {label}")
+            self.table.heading(
+                f"web{idx}",
+                text=label,
+                command=lambda i=idx: self.sort_by(f"domain{i}"),
+            )
+            self.table.heading(
+                f"price{idx}",
+                text=f"Giá {label}",
+                command=lambda i=idx: self.sort_by(f"price{i}"),
+            )
             self.table.column(f"web{idx}", width=300, anchor="w", stretch=True)
             self.table.column(f"price{idx}", width=130, anchor="center", stretch=False)
         self._autosize_table_columns()
