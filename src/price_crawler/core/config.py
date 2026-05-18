@@ -5,6 +5,16 @@ from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
+from price_crawler.core.constants import DEFAULT_CONCURRENCY, MAX_EXCEL_RESULTS
+
+DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT = 15
+DEFAULT_OPEN_SEARCH_TARGET_RESULTS = 5
+DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S = 120.0
+DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S = 8.0
+DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD = 50
+DEFAULT_OUTLIER_LOW_RATIO = 0.55
+DEFAULT_OUTLIER_HIGH_RATIO = 1.75
+
 
 @dataclass(frozen=True, slots=True)
 class AppConfig:
@@ -17,6 +27,14 @@ class AppConfig:
     concurrency: int = 3
     user_data_dir: str | None = None
     browser_channel: str | None = None
+    max_results_per_keyword: int = MAX_EXCEL_RESULTS
+    open_search_candidate_limit: int = DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT
+    open_search_target_results: int = DEFAULT_OPEN_SEARCH_TARGET_RESULTS
+    candidate_extraction_timeout_s: float = DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S
+    open_search_http_timeout_s: float = DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S
+    max_products_per_domain_keyword: int = DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD
+    outlier_low_ratio: float = DEFAULT_OUTLIER_LOW_RATIO
+    outlier_high_ratio: float = DEFAULT_OUTLIER_HIGH_RATIO
 
     @property
     def has_google_api(self) -> bool:
@@ -45,6 +63,26 @@ def _parse_keys(raw: str | None) -> list[str]:
     return keys
 
 
+def _int_env(value: str | None, default: int, *, minimum: int = 1) -> int:
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        return default
+    return max(minimum, parsed)
+
+
+def _float_env(value: str | None, default: float, *, minimum: float = 0.1) -> float:
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = float(value)
+    except ValueError:
+        return default
+    return max(minimum, parsed)
+
+
 def load_config(
     google_api_key: str | None = None,
     google_cse_cx: str | None = None,
@@ -55,9 +93,18 @@ def load_config(
     browser_channel: str | None = None,
     enable_google_cse: bool | None = None,
     enable_tavily: bool | None = None,
+    max_results_per_keyword: int | None = None,
+    open_search_candidate_limit: int | None = None,
+    open_search_target_results: int | None = None,
+    candidate_extraction_timeout_s: float | None = None,
+    open_search_http_timeout_s: float | None = None,
+    max_products_per_domain_keyword: int | None = None,
+    outlier_low_ratio: float | None = None,
+    outlier_high_ratio: float | None = None,
 ) -> AppConfig:
     load_dotenv()
     env_concurrency = os.getenv("PRICE_CRAWLER_CONCURRENCY")
+    env_max_results = os.getenv("PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD")
     google_cse_enabled = (
         _bool_env(os.getenv("PRICE_CRAWLER_ENABLE_GOOGLE_CSE"), False)
         if enable_google_cse is None
@@ -96,7 +143,74 @@ def load_config(
         headless=_bool_env(os.getenv("PRICE_CRAWLER_HEADLESS"), True)
         if headless is None
         else headless,
-        concurrency=concurrency or int(env_concurrency or "3"),
+        concurrency=(
+            max(1, concurrency)
+            if concurrency is not None
+            else _int_env(env_concurrency, DEFAULT_CONCURRENCY)
+        ),
         user_data_dir=user_data_dir or os.getenv("PRICE_CRAWLER_USER_DATA_DIR") or None,
         browser_channel=browser_channel or os.getenv("PRICE_CRAWLER_BROWSER_CHANNEL") or None,
+        max_results_per_keyword=(
+            max(1, max_results_per_keyword)
+            if max_results_per_keyword is not None
+            else _int_env(env_max_results, MAX_EXCEL_RESULTS)
+        ),
+        open_search_candidate_limit=(
+            max(1, open_search_candidate_limit)
+            if open_search_candidate_limit is not None
+            else _int_env(
+                os.getenv("PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT"),
+                DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
+            )
+        ),
+        open_search_target_results=(
+            max(1, open_search_target_results)
+            if open_search_target_results is not None
+            else _int_env(
+                os.getenv("PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS"),
+                DEFAULT_OPEN_SEARCH_TARGET_RESULTS,
+            )
+        ),
+        candidate_extraction_timeout_s=(
+            max(0.1, candidate_extraction_timeout_s)
+            if candidate_extraction_timeout_s is not None
+            else _float_env(
+                os.getenv("PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S"),
+                DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
+            )
+        ),
+        open_search_http_timeout_s=(
+            max(0.1, open_search_http_timeout_s)
+            if open_search_http_timeout_s is not None
+            else _float_env(
+                os.getenv("PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S"),
+                DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S,
+            )
+        ),
+        max_products_per_domain_keyword=(
+            max(1, max_products_per_domain_keyword)
+            if max_products_per_domain_keyword is not None
+            else _int_env(
+                os.getenv("PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD"),
+                DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD,
+            )
+        ),
+        outlier_low_ratio=(
+            max(0.1, min(0.99, outlier_low_ratio))
+            if outlier_low_ratio is not None
+            else _float_env(
+                os.getenv("PRICE_CRAWLER_OUTLIER_LOW_RATIO"),
+                DEFAULT_OUTLIER_LOW_RATIO,
+                minimum=0.1,
+            )
+        ),
+        outlier_high_ratio=(
+            max(1.01, outlier_high_ratio)
+            if outlier_high_ratio is not None
+            else _float_env(
+                os.getenv("PRICE_CRAWLER_OUTLIER_HIGH_RATIO"),
+                DEFAULT_OUTLIER_HIGH_RATIO,
+                minimum=1.01,
+            )
+        ),
     )

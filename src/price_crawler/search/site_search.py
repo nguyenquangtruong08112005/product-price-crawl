@@ -1,4 +1,4 @@
-"""Direct site search — build search URLs for known Vietnamese e-commerce sites."""
+"""Direct site search: build search URLs for known Vietnamese e-commerce sites."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ logger = logging.getLogger(__name__)
 
 # Known search-page URL templates for popular VN e-commerce sites.
 # {q} is replaced with the URL-encoded keyword.
-_PATTERNS: dict[str, str] = {
-    "phongvu.vn": "https://phongvu.vn/search?querry={q}",
+_PATTERNS: dict[str, str | tuple[str, ...]] = {
+    "phongvu.vn": "https://phongvu.vn/search?router=productListing&query={q}",
     "hacom.vn": "https://hacom.vn/tim?q={q}",
     "toannhan.com": "https://toannhan.com/shop?search={q}",
     "dinhvangcomputer.vn": "https://www.dinhvangcomputer.vn/tim-kiem.html?q={q}",
@@ -32,20 +32,14 @@ _GENERIC_PATTERN = "https://{domain}/search?q={q}"
 
 
 class SiteSearchProvider(SearchProvider):
-    """Return a direct search-result URL on a given domain.
-
-    This provider only works when a *domain* is supplied.  It builds a
-    direct URL into the site's own search page — **no search API quota
-    is consumed**.  The URL is then visited by the browser in the normal
-    price-extraction flow.
-    """
+    """Return direct search-result URLs on a given domain."""
 
     @property
     def name(self) -> str:
         return "Direct Site Search"
 
     def is_available(self) -> bool:
-        return True  # always available — no external dependency
+        return True
 
     async def search(
         self,
@@ -55,23 +49,30 @@ class SiteSearchProvider(SearchProvider):
         limit: int = 5,
     ) -> list[str]:
         if not domain:
-            return []  # only works with an explicit domain
+            return []
 
         try:
             norm = normalize_domain(domain)
         except ValueError:
             return []
 
+        raw_patterns = _PATTERNS.get(norm)
+        if raw_patterns is None:
+            raw_patterns = (_GENERIC_PATTERN,)
+        elif isinstance(raw_patterns, str):
+            raw_patterns = (raw_patterns,)
+
         encoded_keyword = quote_plus(keyword)
+        urls: list[str] = []
+        for pattern in raw_patterns:
+            url = pattern.replace("{domain}", norm).replace("{q}", encoded_keyword)
+            if url not in urls:
+                urls.append(url)
+            if len(urls) >= limit:
+                break
 
-        pattern = _PATTERNS.get(norm)
-        if pattern:
-            url = pattern.replace("{q}", encoded_keyword)
-        else:
-            url = _GENERIC_PATTERN.replace("{domain}", norm).replace("{q}", encoded_keyword)
-
-        logger.info("Direct site search → %s", url)
-        return [url]
+        logger.info("Direct site search -> %s", urls)
+        return urls
 
 
 def known_domains() -> list[str]:

@@ -1,4 +1,5 @@
 """Quick live test — CloakBrowser Google search."""
+
 import asyncio
 import logging
 import os

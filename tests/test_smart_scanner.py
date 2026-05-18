@@ -1,4 +1,5 @@
 """Tests for smart_scanner module."""
+
 from bs4 import BeautifulSoup
 
 from price_crawler.extractors.smart_scanner import smart_scan_price

@@ -15,32 +15,21 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+from price_crawler.core.constants import (
+    BLOCKED_RESOURCE_TYPES,
+    BROWSER,
+    MAX_PAGES_PER_BROWSER,
+    SOFT_404_PHRASES,
+    TIMEOUTS,
+)
 from price_crawler.extractors.debug_dump import dump_html
 from price_crawler.extractors.pipeline import extract_price_from_html
 
 logger = logging.getLogger(__name__)
 
-# Max pages to process before recycling the browser.
-_MAX_PAGES_PER_BROWSER = 50
 
 # HTTP status codes indicating the page does not exist.
 _ERROR_STATUS_CODES = range(400, 600)
-
-# Text patterns that indicate a soft-404 (server returns 200 but page is gone).
-_SOFT_404_PATTERNS = (
-    "không tìm thấy trang",
-    "trang không tồn tại",
-    "page not found",
-    "404 not found",
-    "không tồn tại",
-    "this page could not be found",
-    "the page you requested was not found",
-    "sản phẩm không tồn tại",
-    "sản phẩm đã bị xóa",
-    "sản phẩm ngừng kinh doanh",
-    "ngừng kinh doanh",
-    "hết hàng",
-)
 
 
 def _is_error_page(html: str) -> bool:
@@ -55,7 +44,7 @@ def _is_error_page(html: str) -> bool:
             if "404" in title or "not found" in title or "không tìm thấy" in title:
                 return True
     # Check body text patterns
-    hits = sum(1 for p in _SOFT_404_PATTERNS if p in lower)
+    hits = sum(1 for p in SOFT_404_PHRASES if p in lower)
     return hits >= 1
 
 
@@ -77,6 +66,11 @@ class DomainPage:
     def nav_count(self) -> int:
         return self._nav_count
 
+    @property
+    def page(self):
+        """Expose the underlying Playwright page for domain discovery helpers."""
+        return self._page
+
     async def fetch_listing_html(self, url: str) -> str | None:
         """Navigate to search/listing URL and return rendered HTML.
 
@@ -87,25 +81,24 @@ class DomainPage:
             response = await self._page.goto(
                 url,
                 wait_until="domcontentloaded",
-                timeout=25_000,
+                timeout=TIMEOUTS.navigation_ms,
             )
 
             # Check HTTP status — abort on 4xx/5xx
             if response and response.status in _ERROR_STATUS_CODES:
                 logger.info(
                     "DomainPage: HTTP %d for %s — skipping",
-                    response.status, url,
+                    response.status,
+                    url,
                 )
                 self._nav_count += 1
                 return None
 
             # Wait for SPA search results to render (React/Vue/Angular)
-            await self._page.wait_for_timeout(2000)
+            await self._page.wait_for_timeout(TIMEOUTS.spa_render_wait_ms)
             # Scroll down to trigger lazy-loaded product cards
-            await self._page.evaluate(
-                "window.scrollTo(0, document.body.scrollHeight / 2)"
-            )
-            await self._page.wait_for_timeout(1500)
+            await self._page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+            await self._page.wait_for_timeout(TIMEOUTS.scroll_wait_ms)
 
             html = await self._page.content()
             self._nav_count += 1
@@ -145,12 +138,13 @@ class DomainPage:
             if response and response.status in _ERROR_STATUS_CODES:
                 logger.info(
                     "DomainPage: HTTP %d for %s — skipping",
-                    response.status, url,
+                    response.status,
+                    url,
                 )
                 self._nav_count += 1
                 return None
 
-            await self._page.wait_for_timeout(800)
+            await self._page.wait_for_timeout(TIMEOUTS.post_nav_wait_ms)
 
             html = await self._page.content()
             self._nav_count += 1
@@ -277,7 +271,7 @@ class CloakExtractor:
 
     async def _ensure_browser(self) -> None:
         """Launch or recycle browser."""
-        if self._browser and self._page_count < _MAX_PAGES_PER_BROWSER:
+        if self._browser and self._page_count < MAX_PAGES_PER_BROWSER:
             return
 
         await self._close()
@@ -289,20 +283,20 @@ class CloakExtractor:
 
         self._browser = await launch_async(
             headless=headless,
-            locale="vi-VN",
-            timezone="Asia/Ho_Chi_Minh",
+            locale=BROWSER.locale,
+            timezone=BROWSER.timezone,
             humanize=False,  # Speed over stealth for extraction
         )
         self._context = await self._browser.new_context(
-            viewport={"width": 1366, "height": 768},
-            locale="vi-VN",
+            viewport={"width": BROWSER.viewport_width, "height": BROWSER.viewport_height},
+            locale=BROWSER.locale,
         )
         # Block heavy resources to speed up loading
         await self._context.route(
             "**/*",
             lambda route: (
                 route.abort()
-                if route.request.resource_type in ("image", "media", "font")
+                if route.request.resource_type in BLOCKED_RESOURCE_TYPES
                 else route.continue_()
             ),
         )
@@ -346,13 +340,14 @@ class CloakExtractor:
             if response and response.status in _ERROR_STATUS_CODES:
                 logger.info(
                     "CloakExtractor: HTTP %d for %s — skipping",
-                    response.status, url,
+                    response.status,
+                    url,
                 )
                 self._page_count += 1
                 return None
 
             # Brief wait for late JS
-            await page.wait_for_timeout(800)
+            await page.wait_for_timeout(TIMEOUTS.post_nav_wait_ms)
 
             html = await page.content()
             self._page_count += 1
@@ -371,9 +366,7 @@ class CloakExtractor:
             # Run extraction pipeline on the rendered HTML
             price = extract_price_from_html(html, url=url)
             if price:
-                logger.info(
-                    "CloakExtractor: price=%s url=%s", price, url
-                )
+                logger.info("CloakExtractor: price=%s url=%s", price, url)
             else:
                 dump_html(url, html, reason="cloak_no_price")
             return price
@@ -404,16 +397,17 @@ class CloakExtractor:
             if response and response.status in _ERROR_STATUS_CODES:
                 logger.info(
                     "CloakExtractor: HTTP %d for %s — skipping",
-                    response.status, url,
+                    response.status,
+                    url,
                 )
                 self._page_count += 1
                 return None
 
             # Wait for SPA search results to render (React/Vue/Angular)
-            await page.wait_for_timeout(2000)
+            await page.wait_for_timeout(TIMEOUTS.spa_render_wait_ms)
             # Scroll down to trigger lazy-loaded product cards
             await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
-            await page.wait_for_timeout(1500)
+            await page.wait_for_timeout(TIMEOUTS.scroll_wait_ms)
 
             html = await page.content()
             self._page_count += 1

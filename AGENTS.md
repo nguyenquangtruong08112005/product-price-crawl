@@ -30,12 +30,30 @@ second, verify, then document when behavior changes.
 - Keep price extraction as a waterfall: JSON-LD, microdata/meta, then text/regex fallback.
 - Every crawl path must have timeout handling and must not crash the whole job.
 - Keep concurrency limited. Default to 3 parallel browser tasks or less.
-- Output Excel incrementally after each keyword row so partial results survive crashes.
+- Do not write Excel during crawling. Store crawl results incrementally in the
+  local SQLite results database so the UI can reload previous results and
+  partial results survive crashes. Export Excel only when the user explicitly
+  clicks the export/save button.
+- Keep the desktop UI text in Vietnamese with proper accents unless a technical
+  label must stay in English.
+- Keep long-running crawl work out of the Tk UI process. The desktop UI should
+  receive progress/results through queues so browser automation and parsing do
+  not make the window Not Responding.
+- Open-search mode must try hard to return 5 relevant product websites per
+  keyword, but it must not fill missing slots with unrelated domains. Search
+  result URLs must be relevance-filtered so broad unrelated pages such as
+  horoscope, education, news, dictionary, or generic content pages are rejected.
 - Prefer OOP, SOLID boundaries, and clean architecture for crawler behavior:
   keep discovery, search-form interaction, URL trust/scoring, listing parsing,
   price extraction, persistence, and Excel output in separate modules/classes.
   Apply design patterns when they reduce real complexity, especially Strategy
   for search/discovery methods and Repository for local persisted knowledge.
+- Treat scraped prices as evidence-backed observations, not absolute truth.
+  Prefer source evidence, confidence scoring, and cross-result outlier warnings
+  over site-specific hardcoded price corrections.
+- In domain summary outputs, one domain must occupy one stable column/slot.
+  Multiple products from the same domain belong in detail data, not in adjacent
+  summary columns that displace later domains.
 
 ## Development commands
 

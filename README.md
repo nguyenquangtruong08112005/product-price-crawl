@@ -6,11 +6,14 @@ The app is built with Python, CustomTkinter, Playwright, HTTP extraction, and
 Excel output. It supports two practical crawl modes:
 
 - Domain mode: paste keywords plus optional domains. For each keyword/domain,
-  the app searches inside that website, picks the best product URL, extracts one
-  price, and writes it as `Web X` / `Gia Web X`.
+  the app uses learned site-search behavior or the site's own search UI, parses
+  listing prices first, opens detail pages only when needed, and writes validated
+  prices as `Web X` / `Gia Web X`.
 - Open search mode: paste keywords only. For each keyword, the app uses the
-  configured search provider chain to find up to 5 product URLs, extracts prices,
-  and writes the same 5 web/price pairs.
+  configured search provider chain lazily, validates candidate product prices,
+  and continues to fallback providers when earlier candidates are weak. Candidate
+  product pages are extracted with limited concurrency so top-5 batches do not
+  wait for every URL strictly one-by-one.
 
 ## Customer-Safe Search
 
@@ -26,9 +29,14 @@ Google Custom Search and Tavily are internal developer-only providers. They are
 disabled by default even if keys exist in `.env`; enable them only for internal
 testing with explicit flags.
 
-For domain mode, the app first tries the target site's own search page through
-`SiteSearchProvider`. If that does not produce a product URL, it falls back to
-the provider chain with domain filtering.
+For domain mode, the app first tries cached learned search behavior, then the
+target site's visible search UI. `SiteSearchProvider` remains only as a legacy
+compatibility fallback before external provider candidates.
+
+When external search returns a category/listing URL instead of a direct product
+URL, domain mode now tries to parse that listing page as a fallback. This keeps
+short model codes such as `7640dw` from being missed just because the category
+URL itself does not contain the model code.
 
 ## Price Extraction
 
@@ -48,6 +56,12 @@ The shared HTML extraction pipeline is deterministic:
 6. Return `N/A`, `Lien he`, `Bi chan`, `Ngung KD`, or `Loi` when a real price is
    not available.
 
+The crawler does not treat any single scraped number as absolute truth. Each
+accepted result can carry internal evidence metadata: extraction source,
+confidence score, and a warning when the price is an outlier compared with
+other prices for the same keyword. Outlier prices remain visible for review
+instead of being silently removed.
+
 ## Quick Start
 
 ```powershell
@@ -66,6 +80,12 @@ Do not ship personal API keys in customer builds.
 PRICE_CRAWLER_HEADLESS=true
 PRICE_CRAWLER_CONCURRENCY=3
 PRICE_CRAWLER_PLAYWRIGHT_DEBUG=true
+PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD=50
+PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS=5
+PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT=15
+PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S=120
+PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S=8
+PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD=50
 PRICE_CRAWLER_USER_DATA_DIR=
 PRICE_CRAWLER_BROWSER_CHANNEL=
 PRICE_CRAWLER_ENABLE_GOOGLE_CSE=false
@@ -85,20 +105,79 @@ Notes:
   forces Playwright concurrency to `1`.
 - `PRICE_CRAWLER_PLAYWRIGHT_DEBUG=true` writes trace/screenshot/HTML artifacts
   for failed Playwright tasks.
+- For large batches, run headless and keep Playwright debug off unless you are
+  actively investigating a failure. Persistent profile mode is useful for manual
+  login/debugging, but it serializes browser work and is slower.
+- `PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD` caps Excel output columns per keyword.
+  The crawl can process more domains than the cap, but only the first validated
+  results up to this number are exported.
+- Runtime tuning lives in `.env` and is loaded centrally by
+  `src/price_crawler/core/config.py`. Start with these knobs before changing
+  source code:
+  `PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS`,
+  `PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT`,
+  `PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S`,
+  `PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S`, and
+  `PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD`.
+- The desktop `Cài đặt` popup can override the open-search target count,
+  candidate cap, crawl speed preset, and outlier thresholds for the next run.
+  Speed presets map to browser task concurrency and timeouts: `Ổn định` is for
+  weak machines or fragile sites, `Cân bằng` is the default, and `Nhanh` needs
+  stronger CPU/RAM and a stable network.
+- Open-search keyword concurrency is automatic. For small batches the scheduler
+  overlaps keyword work (`<=20` keywords: up to 3 at once, `21-30`: up to 4).
+  Larger batches run one keyword at a time to reduce bot-like traffic and keep
+  memory predictable.
 
 ## Output And Reports
 
-Default Excel output:
+The app stores crawl results in a local SQLite database during the run:
+
+```text
+data/crawl_results.sqlite3
+```
+
+The desktop UI reloads the latest stored run when opened. Excel is only written
+when the user clicks `Xuất ra Excel`.
+
+Default Excel export path:
 
 ```text
 output/prices.xlsx
 ```
 
-Output schema:
+Excel export now contains two sheets.
+
+`Summary` keeps one column pair per domain so multiple products from the same
+site do not push later domains out of the table:
 
 ```text
-STT | Keyword | Web 1 | Gia Web 1 | ... | Web 5 | Gia Web 5
+STT | Keyword | Thời gian | hacom.vn | Giá hacom.vn | phongvu.vn | Giá phongvu.vn | ...
 ```
+
+If a domain has more than one matching product, the summary price shows `(+N)`
+and the full list is available in `Details`.
+
+`Details` stores every product candidate:
+
+```text
+STT | Keyword | Domain | Rank | URL | Giá | Evidence | Confidence | Warning
+```
+
+The desktop table mirrors the `Summary` sheet for the configured number of
+domain/result slots per keyword, stores the completion timestamp in `Thời gian`,
+and shows live app/browser CPU and RAM usage when `psutil` is installed.
+Double-click any domain URL or price cell in the table to open the in-app detail
+popup for that keyword/domain. The popup shows all products under that domain
+and can copy the detail rows to the clipboard. Press `F2`/`Enter` to edit the
+selected cell, `Delete` to clear it, and `Ctrl+click` a URL/price cell to open
+the source link in the browser. In the detail popup, select a product row and
+click `Chọn giá này` to promote that row as the displayed summary price.
+After export, the UI can open the generated Excel file directly.
+
+The desktop UI starts crawl work in a separate worker process and receives
+progress/results through a queue. This keeps the Tk event loop responsive while
+Playwright, HTML parsing, and price validation are running.
 
 Generate an error summary from the Excel result:
 
@@ -117,6 +196,14 @@ App logs are written to:
 
 ```text
 logs/app.log
+```
+
+Inspect or reset learned domain search behavior:
+
+```powershell
+.\.venv\Scripts\python.exe tools\inspect_domain_knowledge.py
+.\.venv\Scripts\python.exe tools\inspect_domain_knowledge.py --domain phongvu.vn
+.\.venv\Scripts\python.exe tools\inspect_domain_knowledge.py --reset-domain phongvu.vn --yes
 ```
 
 Playwright debug artifacts are written to:

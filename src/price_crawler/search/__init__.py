@@ -44,4 +44,3 @@ def build_provider_chain(
     providers.append(DuckDuckGoProvider())
 
     return ProviderChain(providers)
-

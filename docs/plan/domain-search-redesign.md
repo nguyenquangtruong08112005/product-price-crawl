@@ -18,9 +18,10 @@ discover, validate, reuse, and retire site-search behavior safely.
 - `SiteSearchProvider` still contains hardcoded domain search URL patterns.
 - Unknown domains fall back to `https://{domain}/search?q={keyword}`, which is
   only a guess.
-- Domain mode currently slices `domains[:5]`, even though users may provide more
-  than 5 domains.
-- Domain mode extracts at most 2 products per domain/keyword.
+- Domain mode previously sliced `domains[:5]`; this is now removed in
+  orchestration.
+- Domain mode previously extracted at most 2 products per domain/keyword; the
+  current safe limit is centralized as `MAX_PRODUCTS_PER_DOMAIN_KEYWORD`.
 - The provider chain may stop too early after it receives URLs, before product
   and price quality are validated.
 - Listing extraction and product-detail extraction are mixed inside
@@ -417,6 +418,19 @@ domains.
 - Keep existing `SiteSearchProvider` behavior available behind a legacy adapter
   only for migration/testing, not as the primary strategy.
 
+Current implementation status:
+
+- `src/price_crawler/domain/knowledge.py` provides the SQLite repository and
+  value objects for domain profiles, search patterns, crawl observations, and
+  product URL hints.
+- Learned search patterns can now be inserted or refreshed without creating
+  duplicate rows for the same domain/template.
+- `tools/inspect_domain_knowledge.py` can inspect stats, profiles, patterns, and
+  observations from the local DB.
+- Repository tests cover schema creation, profile confidence updates,
+  search-pattern persistence, idempotent seeding, observations, and product URL
+  hints.
+
 ### Phase 3: Search UI Discovery
 
 - Implement `SearchPatternDiscoverer`.
@@ -425,6 +439,23 @@ domains.
 - Submit keyword and observe final URL.
 - Persist successful pattern with confidence.
 - Add Playwright tests using local synthetic HTML pages.
+
+Current implementation status:
+
+- `src/price_crawler/domain/modal.py` adds safe best-effort modal dismissal.
+- `src/price_crawler/domain/discovery.py` can open a homepage, find a likely
+  search input, submit a keyword, observe the final listing URL, and infer a
+  reusable URL template from query parameters.
+- `src/price_crawler/domain/executor.py` builds URLs from cached patterns and
+  updates pattern/domain confidence on success or failure.
+- Domain mode now tries cached pattern -> UI discovery -> legacy direct URL ->
+  provider chain, so hardcoded site-search URLs are no longer the first path.
+- Domain orchestration no longer slices `domains[:5]`.
+- Product extraction now uses `MAX_PRODUCTS_PER_DOMAIN_KEYWORD = 50` instead of
+  the old fixed `max_per_domain = 2` in the new cached/discovery path. The
+  legacy fallback inherits the same safe limit.
+- Unit tests cover URL-pattern inference, fake homepage search discovery,
+  cached executor behavior, and repository upsert behavior.
 
 ### Phase 4: Listing Extraction First
 
@@ -436,12 +467,36 @@ domains.
 - Add tests for product cards, related products, old/current price pairs,
   hotline/voucher avoidance.
 
+Current implementation status:
+
+- `src/price_crawler/extractors/listing.py` now returns `ProductCard` objects
+  with product URL, name, listing price, score, and `needs_detail`.
+- `services/crawl.py` now uses listing prices first and opens product detail
+  only for cards with missing or suspicious listing prices.
+- Internal listing search returns success only when at least one price passes
+  the shared quality gate.
+- Tests cover listing prices, missing prices, itemprop prices, old/current
+  price pairs, phone/hotline avoidance, accessory filtering, and the legacy
+  `extract_product_links()` wrapper.
+
 ### Phase 5: Provider Fallback Quality Gate
 
 - Change fallback from "first URL wins" to candidate ranking and validation.
 - Continue provider/candidate attempts until enough validated product-price
   results exist or safe limits are hit.
 - Log exact provider/candidate failure reasons.
+
+Current implementation status:
+
+- `ProviderChain.search()` is kept for backward compatibility.
+- `ProviderChain.iter_search()` yields provider results lazily so crawl can
+  validate one provider's candidates before deciding whether to call the next
+  provider.
+- Domain and open-search fallback now use `_search_with_quality_gate()`.
+- Provider fallback continues to the next provider when earlier candidates are
+  blocked, contact-only, not found, below threshold, or otherwise invalid.
+- Tests cover candidate ranking, rejection reasons, invalid listing results,
+  lazy provider iteration, and continuing after an invalid provider.
 
 ### Phase 6: Dynamic Domain And Excel Output
 
@@ -450,6 +505,16 @@ domains.
 - Write incrementally after each keyword row or domain batch, preserving partial
   results.
 
+Current implementation status:
+
+- Domain orchestration processes all parsed domains instead of slicing to five.
+- `ExcelWriter` expands `Web N` / `Gia Web N` columns dynamically.
+- `PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD` caps exported results per keyword.
+- Open search writes incrementally after each keyword row; domain mode rewrites
+  accumulated results after each completed domain and at final completion.
+- Tests cover dynamic output, export capping, domain batch writes, and passing
+  the configured cap into the writer.
+
 ### Phase 7: Docs, Handoff, And Debuggability
 
 - Update `README.md`, `docs/technical-spec.md`, `docs/source-map.md`, and
@@ -457,6 +522,16 @@ domains.
 - Document how to inspect SQLite knowledge.
 - Document reset/relearn behavior for stale domains.
 - Add handoff reminder: external APIs stay disabled unless explicitly configured.
+
+Current implementation status:
+
+- `README.md`, `docs/technical-spec.md`, `docs/source-map.md`,
+  `docs/strategy_analysis.md`, and `docs/customer-handoff.md` describe the live
+  domain flow, provider quality gate, dynamic Excel cap, and customer-safe API
+  defaults.
+- `.env.example` includes customer-safe defaults and the Excel export cap.
+- `tools/inspect_domain_knowledge.py` can inspect the SQLite DB and reset one
+  domain with `--reset-domain <domain> --yes`.
 
 ## Acceptance Criteria
 

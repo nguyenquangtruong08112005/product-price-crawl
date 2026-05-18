@@ -1,0 +1,177 @@
+from price_crawler.domain import (
+    CrawlObservation,
+    DomainKnowledgeRepository,
+    DomainProfile,
+    ProductUrlPattern,
+    SearchPattern,
+)
+
+
+def _repo(tmp_path):
+    return DomainKnowledgeRepository(tmp_path / "knowledge.sqlite3")
+
+
+def test_repository_creates_schema_and_reports_stats(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        stats = repo.stats()
+
+        assert stats["domain_profiles"] == 0
+        assert stats["search_patterns"] == 0
+        assert stats["crawl_observations"] == 0
+        assert stats["product_url_patterns"] == 0
+        assert stats["db_path"].endswith("knowledge.sqlite3")
+    finally:
+        repo.close()
+
+
+def test_profile_success_and_failure_auto_create_domain(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        repo.record_success("example.com")
+        repo.record_failure("example.com")
+
+        profile = repo.get_profile("example.com")
+        assert profile is not None
+        assert profile.total_success_count == 1
+        assert profile.total_fail_count == 1
+        assert 0.0 <= profile.confidence <= 1.0
+    finally:
+        repo.close()
+
+
+def test_search_pattern_auto_creates_profile_and_builds_url(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        pattern = repo.add_search_pattern(
+            SearchPattern(
+                domain="phongvu.vn",
+                path="/search",
+                query_param="query",
+                url_template="https://phongvu.vn/search?query={q}",
+                confidence=0.8,
+                source="discovered",
+            )
+        )
+
+        assert pattern.id is not None
+        assert pattern.build_url("canon 246dw") == "https://phongvu.vn/search?query=canon+246dw"
+        assert repo.get_profile("phongvu.vn") is not None
+        assert repo.get_best_search_pattern("phongvu.vn").id == pattern.id
+
+        repo.record_pattern_success(pattern.id)
+        repo.record_pattern_failure(pattern.id)
+        stored = repo.get_best_search_pattern("phongvu.vn", min_confidence=0.0)
+
+        assert stored is not None
+        assert stored.success_count == 1
+        assert stored.fail_count == 1
+    finally:
+        repo.close()
+
+
+def test_search_pattern_upsert_reuses_existing_template(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        first = repo.upsert_search_pattern(
+            SearchPattern(
+                domain="shop.test",
+                url_template="https://shop.test/search?q={q}",
+                confidence=0.4,
+                source="discovered",
+            )
+        )
+        second = repo.upsert_search_pattern(
+            SearchPattern(
+                domain="shop.test",
+                path="/search",
+                query_param="q",
+                url_template="https://shop.test/search?q={q}",
+                confidence=0.8,
+                source="discovered",
+            )
+        )
+
+        assert second.id == first.id
+        assert second.path == "/search"
+        assert second.confidence == 0.8
+        assert repo.stats()["search_patterns"] == 1
+    finally:
+        repo.close()
+
+
+def test_seed_from_legacy_patterns_is_idempotent(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        patterns = {
+            "a.test": "https://a.test/search?q={q}",
+            "b.test": "https://b.test/tim-kiem?keyword={q}",
+        }
+
+        assert repo.seed_from_site_search_patterns(patterns) == 2
+        assert repo.seed_from_site_search_patterns(patterns) == 0
+        assert repo.stats()["domain_profiles"] == 2
+        assert repo.stats()["search_patterns"] == 2
+    finally:
+        repo.close()
+
+
+def test_observations_and_product_url_patterns_round_trip(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        repo.upsert_profile(DomainProfile(domain="shop.test"))
+        repo.add_observation(
+            CrawlObservation(
+                domain="shop.test",
+                keyword="246dw",
+                listing_url="https://shop.test/search?q=246dw",
+                product_count=4,
+                extracted_count=3,
+                status="ok",
+            )
+        )
+        repo.add_product_url_pattern(
+            ProductUrlPattern(
+                domain="shop.test",
+                positive_path_hint="/san-pham/",
+                negative_path_hint="/tin-tuc/",
+                confidence=0.75,
+                source="discovered",
+            )
+        )
+
+        observations = repo.get_observations("shop.test", keyword="246dw")
+        url_patterns = repo.get_product_url_patterns("shop.test")
+
+        assert len(observations) == 1
+        assert observations[0].product_count == 4
+        assert len(url_patterns) == 1
+        assert url_patterns[0].positive_path_hint == "/san-pham/"
+    finally:
+        repo.close()
+
+
+def test_delete_domain_removes_learned_knowledge(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        repo.add_search_pattern(
+            SearchPattern(
+                domain="shop.test",
+                url_template="https://shop.test/search?q={q}",
+            )
+        )
+        repo.add_observation(CrawlObservation(domain="shop.test", keyword="246dw", status="ok"))
+        repo.add_product_url_pattern(
+            ProductUrlPattern(domain="shop.test", positive_path_hint="/san-pham/")
+        )
+
+        counts = repo.delete_domain("shop.test")
+
+        assert counts["domain_profiles"] == 1
+        assert counts["search_patterns"] == 1
+        assert counts["crawl_observations"] == 1
+        assert counts["product_url_patterns"] == 1
+        assert repo.get_profile("shop.test") is None
+        assert repo.get_search_patterns("shop.test") == []
+    finally:
+        repo.close()

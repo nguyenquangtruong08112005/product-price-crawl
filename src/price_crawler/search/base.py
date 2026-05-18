@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -92,3 +92,49 @@ class ProviderChain:
 
         logger.warning("All providers exhausted for '%s'", keyword)
         return []
+
+    async def iter_search(
+        self,
+        keyword: str,
+        *,
+        domain: str | None = None,
+        limit: int = 5,
+        on_status: ProgressCallback | None = None,
+    ) -> AsyncIterator[tuple[str, list[str]]]:
+        """Yield provider results one provider at a time.
+
+        Unlike ``search()``, this does not stop the fallback flow just because a
+        provider returned URLs. Callers can validate those URLs first and only
+        continue to the next provider when the candidates are weak.
+        """
+        for provider in self._providers:
+            if not provider.is_available():
+                logger.debug("Skipping unavailable provider: %s", provider.name)
+                continue
+            try:
+                urls = await provider.search(keyword, domain=domain, limit=limit)
+                if urls:
+                    logger.info(
+                        "%s -> %d candidate URLs for '%s'",
+                        provider.name,
+                        len(urls),
+                        keyword,
+                    )
+                    if on_status:
+                        on_status(f"[{provider.name}] Tim thay {len(urls)} URL ung vien")
+                    yield provider.name, urls
+                    continue
+
+                logger.info("%s -> 0 URLs for '%s', trying next", provider.name, keyword)
+            except QuotaExhaustedError:
+                logger.warning("%s quota exhausted, falling through", provider.name)
+                if on_status:
+                    on_status(f"[{provider.name}] Het quota -> chuyen provider tiep")
+                continue
+            except Exception:
+                logger.exception("%s failed for '%s'", provider.name, keyword)
+                if on_status:
+                    on_status(f"[{provider.name}] Loi -> thu provider tiep")
+                continue
+
+        logger.warning("All providers exhausted for '%s'", keyword)

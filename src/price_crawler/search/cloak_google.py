@@ -25,24 +25,19 @@ from urllib.parse import (
     urlunparse,
 )
 
+from price_crawler.core.constants import (
+    BROWSER,
+    CAPTCHA_COOLDOWN_S,
+    MAX_CAPTCHA_STRIKES,
+    MAX_SEARCH_DELAY_S,
+    MAX_SEARCHES_PER_BROWSER,
+    MIN_SEARCH_DELAY_S,
+    TIMEOUTS,
+)
 from price_crawler.search.base import SearchProvider
 from price_crawler.search.domain_filter import is_product_url as _is_product_url
 
 logger = logging.getLogger(__name__)
-
-# Delay range between searches (randomized to look human).
-_MIN_SEARCH_DELAY = 3.0
-_MAX_SEARCH_DELAY = 7.0
-
-# How long to keep one browser instance alive before recycling.
-# Lower = less chance of CAPTCHA accumulating.
-_MAX_SEARCHES_PER_BROWSER = 15
-
-# Cooldown period (seconds) after hitting CAPTCHA before retrying.
-_CAPTCHA_COOLDOWN = 90.0
-
-# How many CAPTCHA hits before giving up entirely for this session.
-_MAX_CAPTCHA_STRIKES = 3
 
 
 def _extract_real_url(href: str) -> str | None:
@@ -65,11 +60,25 @@ def _extract_real_url(href: str) -> str | None:
 
 
 # Tracking params injected by Google or ad platforms.
-_TRACKING_PARAMS = frozenset({
-    "srsltid", "ved", "usg", "sa", "ei", "source", "uact",
-    "utm_source", "utm_medium", "utm_campaign", "utm_term",
-    "utm_content", "gclid", "fbclid", "ref",
-})
+_TRACKING_PARAMS = frozenset(
+    {
+        "srsltid",
+        "ved",
+        "usg",
+        "sa",
+        "ei",
+        "source",
+        "uact",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "gclid",
+        "fbclid",
+        "ref",
+    }
+)
 
 
 def _normalize_url(url: str) -> str:
@@ -79,10 +88,7 @@ def _normalize_url(url: str) -> str:
         if not parsed.query:
             return url
         params = parse_qs(parsed.query, keep_blank_values=True)
-        clean = {
-            k: v for k, v in params.items()
-            if k.lower() not in _TRACKING_PARAMS
-        }
+        clean = {k: v for k, v in params.items() if k.lower() not in _TRACKING_PARAMS}
         if clean:
             new_query = urlencode(clean, doseq=True)
         else:
@@ -126,7 +132,7 @@ class CloakGoogleProvider(SearchProvider):
     def is_available(self) -> bool:
         if not self._installed:
             return False
-        if self._captcha_strikes >= _MAX_CAPTCHA_STRIKES:
+        if self._captcha_strikes >= MAX_CAPTCHA_STRIKES:
             return False
         # If in cooldown, check if it has expired
         if self._cooldown_until > 0 and time.monotonic() < self._cooldown_until:
@@ -149,7 +155,7 @@ class CloakGoogleProvider(SearchProvider):
 
     async def _ensure_browser(self) -> None:
         """Launch or recycle the CloakBrowser instance."""
-        if self._browser and self._search_count < _MAX_SEARCHES_PER_BROWSER:
+        if self._browser and self._search_count < MAX_SEARCHES_PER_BROWSER:
             return
 
         # Close old browser if exists
@@ -163,18 +169,14 @@ class CloakGoogleProvider(SearchProvider):
         logger.info("Launching CloakBrowser (headless=%s)", headless)
         self._browser = await launch_async(
             headless=headless,
-            locale="vi-VN",
-            timezone="Asia/Ho_Chi_Minh",
+            locale=BROWSER.locale,
+            timezone=BROWSER.timezone,
             humanize=True,
         )
         self._context = await self._browser.new_context(
-            viewport={"width": 1366, "height": 768},
-            locale="vi-VN",
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/145.0.0.0 Safari/537.36"
-            ),
+            viewport={"width": BROWSER.viewport_width, "height": BROWSER.viewport_height},
+            locale=BROWSER.locale,
+            user_agent=BROWSER.user_agent,
         )
         self._search_count = 0
         logger.info("CloakBrowser launched successfully")
@@ -214,33 +216,40 @@ class CloakGoogleProvider(SearchProvider):
         await self._ensure_browser()
         assert self._context is not None
 
-        # Build Google search query — keep it simple for broader results
-        query = f"{keyword} giá"
+        # Quote product codes to avoid broad unrelated SERP results.
+        query = f'"{keyword}" giá'
         if domain:
             query += f" site:{domain}"
 
         page = await self._context.new_page()
         try:
-            google_url = f"https://www.google.com/search?q={_url_encode(query)}&hl=vi&gl=vn&num=15"
+            google_url = (
+                f"https://www.google.com/search?q={_url_encode(query)}"
+                f"&hl=vi&gl=vn&num={min(max(limit, 10), 20)}"
+            )
             logger.info("CloakGoogle: searching '%s'", keyword)
 
-            await page.goto(google_url, wait_until="domcontentloaded", timeout=30_000)
+            await page.goto(
+                google_url,
+                wait_until="domcontentloaded",
+                timeout=TIMEOUTS.navigation_ms,
+            )
 
             # Wait a moment for any JS to settle
-            await page.wait_for_timeout(1500)
+            await page.wait_for_timeout(TIMEOUTS.js_settle_ms)
 
             # Check for CAPTCHA / consent page
             content = await page.content()
             lower = content[:3000].lower()
             if "unusual traffic" in lower or "captcha" in lower:
                 self._captcha_strikes += 1
-                cooldown = _CAPTCHA_COOLDOWN * self._captcha_strikes
+                cooldown = CAPTCHA_COOLDOWN_S * self._captcha_strikes
                 self._cooldown_until = time.monotonic() + cooldown
                 logger.warning(
                     "CloakGoogle: CAPTCHA detected (strike %d/%d), "
                     "cooldown %.0fs, recycling browser",
                     self._captcha_strikes,
-                    _MAX_CAPTCHA_STRIKES,
+                    MAX_CAPTCHA_STRIKES,
                     cooldown,
                 )
                 # Recycle browser to get fresh fingerprint
@@ -266,11 +275,13 @@ class CloakGoogleProvider(SearchProvider):
             self._search_count += 1
             logger.info(
                 "CloakGoogle: %d URLs for '%s' (search #%d)",
-                len(urls), keyword, self._search_count,
+                len(urls),
+                keyword,
+                self._search_count,
             )
 
             # Human-like randomized delay between searches
-            delay = random.uniform(_MIN_SEARCH_DELAY, _MAX_SEARCH_DELAY)
+            delay = random.uniform(MIN_SEARCH_DELAY_S, MAX_SEARCH_DELAY_S)
             await asyncio.sleep(delay)
             return urls
 
@@ -293,9 +304,7 @@ class CloakGoogleProvider(SearchProvider):
             if not url or not _is_product_url(url):
                 return False
             # Dedup by base (ignore query differences)
-            base = urlparse(url)._replace(
-                query="", fragment=""
-            )
+            base = urlparse(url)._replace(query="", fragment="")
             base_key = urlunparse(base)
             if base_key in seen_base:
                 return False
@@ -305,33 +314,26 @@ class CloakGoogleProvider(SearchProvider):
 
         # Method 1: Title links — the main heading <a> in each result
         #   Google wraps the title in <h3> inside <a data-ved>
-        title_links = page.locator(
-            '#search a[data-ved]:has(h3), '
-            '#rso a[data-ved]:has(h3)'
-        )
+        title_links = page.locator("#search a[data-ved]:has(h3), #rso a[data-ved]:has(h3)")
         count = await title_links.count()
         for i in range(count):
             if len(urls) >= limit:
                 break
             try:
-                href = await title_links.nth(i).get_attribute(
-                    "href"
-                )
+                href = await title_links.nth(i).get_attribute("href")
                 _add_url(_extract_real_url(href))
             except Exception:
                 continue
 
         # Method 2: Broader — first <a> inside each div.g
         if len(urls) < limit:
-            result_divs = page.locator('div.g')
+            result_divs = page.locator("div.g")
             div_count = await result_divs.count()
             for i in range(div_count):
                 if len(urls) >= limit:
                     break
                 try:
-                    link = result_divs.nth(i).locator(
-                        'a[href]'
-                    ).first
+                    link = result_divs.nth(i).locator("a[href]").first
                     if await link.count():
                         href = await link.get_attribute("href")
                         _add_url(_extract_real_url(href))

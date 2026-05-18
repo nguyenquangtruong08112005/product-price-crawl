@@ -5,11 +5,21 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from price_crawler.core.constants import (
+    LOG_BACKUP_COUNT,
+    LOG_DATE_FORMAT,
+    LOG_FORMAT,
+    LOG_MAX_BYTES,
+)
+
 
 def runtime_base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parents[2]
+    source_root = Path(__file__).resolve().parents[2]
+    if source_root.name == "src":
+        return source_root.parent
+    return source_root
 
 
 def logs_dir() -> Path:
@@ -29,15 +39,12 @@ def setup_logging() -> Path:
         return path
 
     root_logger.setLevel(logging.INFO)
-    formatter = logging.Formatter(
-        "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 
     file_handler = RotatingFileHandler(
         path,
-        maxBytes=2_000_000,
-        backupCount=5,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
         encoding="utf-8",
     )
     file_handler.setFormatter(formatter)

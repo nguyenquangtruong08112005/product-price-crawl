@@ -6,8 +6,8 @@ crawler.
 ## Input
 
 - Keywords: one product keyword per line. Empty lines are ignored.
-- Domains: optional, one domain per line. The intended UI workflow is up to 5
-  domains because the Excel output has 5 web/price slots.
+- Domains: optional, one domain per line. Domain mode can process more than 5
+  domains; Excel columns expand as results are accumulated.
 - Search credentials: internal developer-only values from `.env`.
 
 Supported `.env` keys:
@@ -16,6 +16,12 @@ Supported `.env` keys:
 PRICE_CRAWLER_HEADLESS=true
 PRICE_CRAWLER_CONCURRENCY=3
 PRICE_CRAWLER_PLAYWRIGHT_DEBUG=true
+PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD=50
+PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS=5
+PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT=15
+PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S=120
+PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S=8
+PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD=50
 PRICE_CRAWLER_USER_DATA_DIR=
 PRICE_CRAWLER_BROWSER_CHANNEL=
 PRICE_CRAWLER_ENABLE_GOOGLE_CSE=false
@@ -38,12 +44,16 @@ Used when the user provides one or more domains.
 For each keyword/domain pair:
 
 1. Normalize and validate the domain.
-2. Build a direct site-search URL through `SiteSearchProvider`.
-3. Fetch/render the listing page and parse product links.
-4. Choose the best product URL for the keyword/domain.
-5. Extract one price from that product URL.
-6. If direct site search fails, fall back to the configured search provider chain
-   with domain filtering.
+2. Try a cached SQLite search pattern when it has enough confidence.
+3. If needed, open the homepage, dismiss safe modals, find the site's search UI,
+   submit the keyword, and learn the resulting search URL pattern.
+4. Fall back to the legacy direct URL builder only as a compatibility path.
+5. Fetch/render listing HTML and parse product cards, URLs, and visible listing
+   prices.
+6. Use listing prices first; open product detail pages only when listing prices
+   are missing or suspicious.
+7. If internal search fails to produce a validated price, fall back to provider
+   candidates with domain filtering.
 
 This mode avoids general Google search when a site's own search page is enough.
 
@@ -53,10 +63,22 @@ Used when the user only provides keywords.
 
 For each keyword:
 
-1. Search through the configured provider chain.
-2. Keep up to 5 organic/product-like URLs.
-3. Extract one price from each URL.
-4. Fill missing slots with `N/A`.
+1. Search through the configured provider chain lazily.
+2. Rank product-like URL candidates.
+3. Extract and validate prices with limited candidate concurrency. Candidate
+   batches are sized to the number of still-missing valid prices, so when the
+   first batch satisfies the configured target, later candidates are not
+   started.
+4. For small input batches, run multiple keywords concurrently in open-search
+   mode only: `<=20` keywords uses up to 3 keyword workers, `21-30` uses up to
+   4, and larger batches use 1 keyword worker.
+5. Run outlier detection; if prices are consistent, finish the keyword.
+6. Continue to the next provider when earlier candidates are blocked,
+   contact-only, not found, or below threshold.
+
+Open-search mode records the completion timestamp per keyword, persists each
+keyword result to SQLite, and emits a row callback after each keyword so the
+desktop UI can update the table while a long batch is still running.
 
 ## Search Provider Chain
 
@@ -76,6 +98,10 @@ Internal developer-only providers:
 
 `google_playwright.py` remains as a legacy Playwright Google parser/debug helper,
 but the main provider chain no longer depends on it as the preferred path.
+
+`ProviderChain.search()` remains for compatibility. Crawl paths that need quality
+gating use `ProviderChain.iter_search()` so a provider returning URLs does not
+stop the fallback chain until a candidate produces a validated product price.
 
 ## Price Extraction Strategy
 
@@ -116,6 +142,20 @@ and a lower current price, the lower current price is preferred even when CSS
 class names are generated hashes. Sections titled like related products or same
 price-segment products are removed before primary product extraction.
 
+The extractor treats price candidates as scoped evidence, not just numbers:
+
+- Product list, carousel, related/similar product, combo, accessory, variant,
+  popup, support, showroom, hotline, coupon, and gift sections are removed
+  before generic fallback scanning.
+- Explicit price attributes such as `data-price`, `content`, and hidden price
+  inputs are trusted only when they are in a high-confidence product price
+  context. Generic combo/accessory `data-price` fields are not enough.
+- Product collection blocks with multiple product links and prices are not
+  treated as a product-detail price source. Listing pages are handled by the
+  listing parser instead.
+- If no high-confidence main product price remains, the pipeline should return
+  no numeric price rather than guessing from page chrome or related products.
+
 ## Browser Management
 
 `BrowserManager` opens one Playwright browser for the crawl job.
@@ -134,11 +174,18 @@ reports/playwright/<timestamp>-<task>/
 
 ## Output Schema
 
-The Excel writer saves incrementally after each keyword row.
+The crawler no longer writes Excel during the crawl. Runtime results are saved
+incrementally to `data/crawl_results.sqlite3`, and the desktop UI reloads the
+latest run from that database. Excel is generated only when the user explicitly
+clicks export/save.
 
 ```text
-STT | Keyword | Web 1 | Gia Web 1 | Web 2 | Gia Web 2 | Web 3 | Gia Web 3 | Web 4 | Gia Web 4 | Web 5 | Gia Web 5
+STT | Keyword | Thời gian | Web 1 | Giá Web 1 | ... | Web N | Giá Web N
 ```
+
+`N` expands dynamically up to the configured desktop target/result count for
+interactive export, while environment caps still bound automated handoff
+workbooks.
 
 Status/value meanings:
 

@@ -65,6 +65,17 @@ def test_clean_price_value_filters_phone_numbers():
     assert clean_price_value("3500000") == "3500000"
 
 
+def test_clean_price_value_does_not_concatenate_multiple_prices():
+    assert clean_price_value("9.290.0004.990.000") == "9290000"
+    assert clean_price_value("6.690.000.125.890.000") == "6690000"
+    assert clean_price_value("7.490.000.106.790.000") == "7490000"
+
+
+def test_extract_price_from_text_handles_adjacent_price_tokens():
+    assert extract_price_from_text("Gia niem yet 9.290.000 Gia khuyen mai 4.990.000") == "4990000"
+    assert extract_price_from_text("Gia ban 6.690.000.125.890.000") == "6690000"
+
+
 def test_format_vnd():
     assert format_vnd("3500000") == "3.500.000"
     assert format_vnd("Liên hệ") == "Liên hệ"

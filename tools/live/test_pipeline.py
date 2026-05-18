@@ -17,12 +17,10 @@ HEADERS = {
 
 
 async def test_url(url: str) -> None:
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"URL: {url}")
     try:
-        async with httpx.AsyncClient(
-            timeout=15, follow_redirects=True, headers=HEADERS
-        ) as client:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=HEADERS) as client:
             resp = await client.get(url)
         html = resp.text
         print(f"  HTML length: {len(html)}")

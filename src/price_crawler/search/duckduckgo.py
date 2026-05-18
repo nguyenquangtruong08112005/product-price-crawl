@@ -46,7 +46,7 @@ class DuckDuckGoProvider(SearchProvider):
         limit: int = 5,
     ) -> list[str]:
         # Bilingual query: Vietnamese + English for broader coverage
-        query = f'"{keyword}" giá mua bán'
+        query = f'"{keyword}" giá'
         if domain:
             query += f" site:{domain}"
 

@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover - optional runtime dependency fallback
+    psutil = None  # type: ignore[assignment]
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceSnapshot:
+    process_cpu_percent: float
+    process_memory_mb: float
+    system_cpu_percent: float
+    system_memory_percent: float
+    process_count: int
+
+    def label(self) -> str:
+        return (
+            f"Tài nguyên: app+browser CPU {self.process_cpu_percent:.0f}% | "
+            f"RAM {self.process_memory_mb:.0f} MB | "
+            f"Máy CPU {self.system_cpu_percent:.0f}% | "
+            f"RAM {self.system_memory_percent:.0f}% | "
+            f"process {self.process_count}"
+        )
+
+
+class ResourceMonitor:
+    """Monitor the app process plus child browser processes."""
+
+    def __init__(self) -> None:
+        self.available = psutil is not None
+        self._process = psutil.Process(os.getpid()) if psutil is not None else None
+        if self._process is not None:
+            self._prime_cpu_counters()
+
+    def sample(self) -> ResourceSnapshot | None:
+        if psutil is None or self._process is None:
+            return None
+
+        processes = self._live_processes()
+        cpu = 0.0
+        memory = 0
+        for process in processes:
+            try:
+                cpu += process.cpu_percent(interval=None)
+                memory += process.memory_info().rss
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+
+        return ResourceSnapshot(
+            process_cpu_percent=cpu,
+            process_memory_mb=memory / (1024 * 1024),
+            system_cpu_percent=psutil.cpu_percent(interval=None),
+            system_memory_percent=psutil.virtual_memory().percent,
+            process_count=len(processes),
+        )
+
+    def _prime_cpu_counters(self) -> None:
+        for process in self._live_processes():
+            try:
+                process.cpu_percent(interval=None)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        psutil.cpu_percent(interval=None)
+
+    def _live_processes(self):
+        if self._process is None:
+            return []
+        try:
+            children = self._process.children(recursive=True)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            children = []
+        return [self._process, *children]

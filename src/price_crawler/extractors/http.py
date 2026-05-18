@@ -9,51 +9,19 @@ requests are far less likely to trigger anti-bot systems.
 from __future__ import annotations
 
 import logging
+import re
 
 import httpx
 
+from price_crawler.core.constants import (
+    CHALLENGE_SIGNATURES,
+    HTTP_HEADERS,
+    TIMEOUTS,
+)
 from price_crawler.extractors.debug_dump import dump_html
 from price_crawler.extractors.pipeline import extract_price_from_html
 
 logger = logging.getLogger(__name__)
-
-_BROWSER_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/125.0.0.0 Safari/537.36"
-    ),
-    "Accept": (
-        "text/html,application/xhtml+xml,application/xml;"
-        "q=0.9,image/avif,image/webp,*/*;q=0.8"
-    ),
-    "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Accept-Encoding": "gzip, deflate, br",
-    "DNT": "1",
-    "Connection": "keep-alive",
-    "Upgrade-Insecure-Requests": "1",
-    "Sec-Fetch-Dest": "document",
-    "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Site": "none",
-    "Sec-Fetch-User": "?1",
-    "Cache-Control": "max-age=0",
-}
-
-# Patterns that indicate the response is a bot-challenge page.
-_CHALLENGE_PATTERNS = (
-    "just a moment",
-    "cf-browser-verification",
-    "cf_chl_opt",
-    "challenges.cloudflare.com",
-    "managed challenge",
-    "ray id",
-    "please verify you are a human",
-    "captcha",
-    "unusual traffic",
-    "our systems have detected unusual traffic",
-    "access denied",
-    "please wait while we verify",
-)
 
 
 def _is_challenge_page(html: str) -> bool:
@@ -63,32 +31,52 @@ def _is_challenge_page(html: str) -> bool:
         return True
     if "cf_chl_opt" in lower or "cf-browser-verification" in lower:
         return True
-    hits = sum(1 for p in _CHALLENGE_PATTERNS if p in lower)
+    hits = sum(1 for p in CHALLENGE_SIGNATURES if p in lower)
     return hits >= 2
 
 
-async def extract_price_http(url: str) -> str | None:
+async def extract_price_http(url: str, *, timeout_s: float | None = None) -> str | None:
     """Try to extract a price using plain HTTP + extraction pipeline.
 
     Returns the price string on success, or ``None`` if extraction
     failed (caller should try the browser fallback).
     """
     try:
+        logger.info(
+            "HTTP_FETCH_START url=%s timeout_s=%s",
+            url,
+            timeout_s or TIMEOUTS.http_client_s,
+        )
         async with httpx.AsyncClient(
-            timeout=20,
+            timeout=timeout_s or TIMEOUTS.http_client_s,
             follow_redirects=True,
-            headers=_BROWSER_HEADERS,
+            headers=HTTP_HEADERS,
         ) as client:
             resp = await client.get(url)
 
+        html = resp.text
+        logger.info(
+            "HTTP_FETCH_DONE url=%s final_url=%s status=%s bytes=%d content_type=%s title=%s",
+            url,
+            resp.url,
+            resp.status_code,
+            len(resp.content),
+            resp.headers.get("content-type", ""),
+            _html_title(html),
+        )
+
         if resp.status_code >= 400:
-            logger.info("HTTP %d for %s", resp.status_code, url)
+            logger.info("HTTP_STATUS_REJECT url=%s status=%s", url, resp.status_code)
             return None
 
-        html = resp.text
         if _is_challenge_page(html):
-            logger.info("HTTP challenge page detected for %s", url)
-            dump_html(url, html, reason="blocked")
+            dump_path = dump_html(url, html, reason="blocked")
+            logger.info(
+                "HTTP_BLOCKED url=%s dump=%s snippet=%s",
+                url,
+                dump_path,
+                _html_text_snippet(html),
+            )
             return None
 
         # Unified extraction pipeline: extruct → trafilatura → smart scan
@@ -97,10 +85,30 @@ async def extract_price_http(url: str) -> str | None:
             logger.info("HTTP price=%s url=%s", price, url)
             return price
 
-        logger.info("HTTP extraction found no price for %s", url)
-        dump_html(url, html, reason="no_price")
+        dump_path = dump_html(url, html, reason="no_price")
+        logger.info(
+            "HTTP_NO_PRICE url=%s dump=%s snippet=%s",
+            url,
+            dump_path,
+            _html_text_snippet(html),
+        )
         return None
 
     except Exception:
         logger.exception("HTTP extraction failed for %s", url)
         return None
+
+
+def _html_title(html: str) -> str:
+    match = re.search(r"<title[^>]*>(.*?)</title>", html[:50_000], re.IGNORECASE | re.DOTALL)
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip()[:180]
+
+
+def _html_text_snippet(html: str) -> str:
+    text = re.sub(r"<script\b.*?</script>", " ", html[:80_000], flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<style\b.*?</style>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:500]

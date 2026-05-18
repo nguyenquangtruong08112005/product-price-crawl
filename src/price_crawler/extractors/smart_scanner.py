@@ -25,33 +25,77 @@ logger = logging.getLogger(__name__)
 # Captures formatted numbers like "2,750,000", "3.500.000", "2.990.000₫"
 _VND_PRICE_RE = re.compile(
     r"""
-    (\d{1,3}(?:[.,]\d{3}){1,4})   # formatted number: 2,750,000 or 3.500.000
+    (\d{1,3}(?:[.,]\d{3}){1,2})   # formatted number: 2,750,000 or 3.500.000
     \s*(?:₫|đ|VNĐ|VND|vnđ|vnd)?   # optional currency suffix
     """,
     re.IGNORECASE | re.VERBOSE,
 )
 
 # Words in class/id/attr that strongly suggest a price element.
-_PRICE_HINTS = frozenset({
-    "price", "gia", "giá", "money", "amount", "cost",
-    "sale", "special", "final", "current", "new",
-    "product-price", "box-price", "pro-price",
-})
+_PRICE_HINTS = frozenset(
+    {
+        "price",
+        "gia",
+        "giá",
+        "money",
+        "amount",
+        "cost",
+        "sale",
+        "special",
+        "final",
+        "current",
+        "new",
+        "product-price",
+        "box-price",
+        "pro-price",
+    }
+)
 
 # Words in class/id that suggest it's NOT a product sale price.
 # Words in class/id that suggest old/original price (before discount).
-_OLD_PRICE_HINTS = frozenset({
-    "old", "original", "compare", "was", "regular", "list",
-    "before", "gia-cu", "gia-goc", "price-old", "price-original",
-    "price-compare", "price-was", "origin",
-})
+_OLD_PRICE_HINTS = frozenset(
+    {
+        "old",
+        "original",
+        "compare",
+        "was",
+        "regular",
+        "list",
+        "before",
+        "gia-cu",
+        "gia-goc",
+        "price-old",
+        "price-original",
+        "price-compare",
+        "price-was",
+        "origin",
+    }
+)
 
-_NEGATIVE_HINTS = frozenset({
-    "shipping", "fee", "total", "cart", "sum",
-    "header", "footer", "nav", "menu", "sidebar", "banner",
-    "comment", "review", "rating", "count", "qty",
-    "phone", "tel", "hotline", "fax",
-})
+_NEGATIVE_HINTS = frozenset(
+    {
+        "shipping",
+        "fee",
+        "total",
+        "cart",
+        "sum",
+        "header",
+        "footer",
+        "nav",
+        "menu",
+        "sidebar",
+        "banner",
+        "comment",
+        "review",
+        "rating",
+        "count",
+        "qty",
+        "phone",
+        "tel",
+        "hotline",
+        "fax",
+    }
+)
 
 _SALE_LABEL_RE = re.compile(
     r"gia\s*(khuyen\s*mai|uu\s*dai|sale|dac\s*biet|tot)",
@@ -75,7 +119,19 @@ _DISCOUNT_AMOUNT_LABEL_RE = re.compile(
 )
 
 _PHONE_LABEL_RE = re.compile(
-    r"hotline|tong\s*dai|lien\s*he|tu\s*van|dien\s*thoai|phone|tel|call",
+    r"hotline|tong\s*dai|lien\s*he|tu\s*van|dien\s*thoai|phone|tel|call"
+    r"|goi\s*mua|goi\s*hang|nhan\s*phim|showroom|ho\s*tro|bao\s*hanh|fax",
+    re.IGNORECASE,
+)
+
+_PHONE_NUMBER_CONTEXT_RE = re.compile(
+    r"(?:\b(?:1800|1900)[.\s-]?\d{3,}|\b0(?:2[48]|3|5|7|8|9)\d[.\s-]?\d)",
+    re.IGNORECASE,
+)
+
+_DISCOUNT_ONLY_CONTEXT_RE = re.compile(
+    r"\b(giam|voucher|coupon|qua\s*tang|tang\s*ngay|hoan\s*tien|qr|mua\s*kem"
+    r"|phan\s*mem|may\s*huy|bo\s*luu\s*dien|ups|uu\s*dai)\b",
     re.IGNORECASE,
 )
 
@@ -83,10 +139,11 @@ _PHONE_LABEL_RE = re.compile(
 @dataclass
 class _Candidate:
     """A price candidate found on the page."""
-    text: str          # raw text e.g. "2,750,000 VNĐ"
-    value: int         # parsed numeric value e.g. 2750000
-    score: float       # higher = more likely the real price
-    source: str        # debug info: where it was found
+
+    text: str  # raw text e.g. "2,750,000 VNĐ"
+    value: int  # parsed numeric value e.g. 2750000
+    score: float  # higher = more likely the real price
+    source: str  # debug info: where it was found
 
 
 def _get_element_tokens(tag: Tag) -> set[str]:
@@ -160,9 +217,20 @@ def _score_candidate(tag: Tag, value: int) -> float:
         score -= 15.0
 
     # "special" or "sale" in class → likely the current/discounted price
-    if tokens & {"special", "sale", "new", "final", "current",
-                 "gia-km", "price-sale", "discount", "promo",
-                 "khuyen-mai", "khuyenmai", "gia-ban"}:
+    if tokens & {
+        "special",
+        "sale",
+        "new",
+        "final",
+        "current",
+        "gia-km",
+        "price-sale",
+        "discount",
+        "promo",
+        "khuyen-mai",
+        "khuyenmai",
+        "gia-ban",
+    }:
         score += 15.0
 
     # Old/original price class → the crossed-out price, penalize heavily
@@ -198,6 +266,31 @@ def _score_candidate(tag: Tag, value: int) -> float:
         score += 8.0
 
     return score
+
+
+def _is_noise_candidate(tag: Tag, raw: str) -> bool:
+    """Return True for phone fragments or promo discount amounts."""
+    context = _normalized_price_context(tag)
+    raw_digits = re.sub(r"[^\d]", "", raw)
+
+    if _PHONE_LABEL_RE.search(context) or _PHONE_NUMBER_CONTEXT_RE.search(context):
+        if not _has_price_sale_context(context):
+            return True
+        if raw_digits and len(raw_digits) <= 8:
+            return True
+
+    if _DISCOUNT_ONLY_CONTEXT_RE.search(context) and not _has_price_sale_context(context):
+        return True
+
+    return False
+
+
+def _has_price_sale_context(context: str) -> bool:
+    return bool(
+        _SALE_LABEL_RE.search(context)
+        or _CURRENT_PRICE_LABEL_RE.search(context)
+        or re.search(r"\bgia\s*(ban|khuyen|online|sale|tot|dac\s*biet)\b", context)
+    )
 
 
 def _normalized_nearby_text(tag: Tag) -> str:
@@ -320,8 +413,10 @@ def _is_hidden(tag: Tag) -> bool:
             return True
         # Check class names for hidden patterns
         classes = " ".join(el.get("class", [])).lower() if el.get("class") else ""
-        if any(h in classes for h in ("hidden", "d-none", "hide", "invisible",
-                                       "non_editable_mode_hidden")):
+        if any(
+            h in classes
+            for h in ("hidden", "d-none", "hide", "invisible", "non_editable_mode_hidden")
+        ):
             return True
     return False
 
@@ -355,10 +450,20 @@ def _is_sale_tag(tag: Tag) -> bool:
             return True
         # Check class names for sale-related patterns
         classes = " ".join(el.get("class", [])).lower() if el.get("class") else ""
-        if any(s in classes for s in (
-            "sale", "special", "discount", "promo", "khuyen-mai",
-            "gia-km", "price-new", "price-sale", "current-price",
-        )):
+        if any(
+            s in classes
+            for s in (
+                "sale",
+                "special",
+                "discount",
+                "promo",
+                "khuyen-mai",
+                "gia-km",
+                "price-new",
+                "price-sale",
+                "current-price",
+            )
+        ):
             return True
     return False
 
@@ -386,9 +491,30 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
 
     # Scan all text-bearing elements
     for tag in soup.find_all(
-        ["span", "p", "div", "strong", "b", "em", "ins", "del",
-         "h1", "h2", "h3", "h4", "td", "li", "label", "a", "small",
-         "bdi", "mark", "data", "time", "section"],
+        [
+            "span",
+            "p",
+            "div",
+            "strong",
+            "b",
+            "em",
+            "ins",
+            "del",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "td",
+            "li",
+            "label",
+            "a",
+            "small",
+            "bdi",
+            "mark",
+            "data",
+            "time",
+            "section",
+        ],
     ):
         # Use tag.string for leaf nodes (no child tags) — avoids
         # parent containers aggregating text from ALL children which
@@ -398,8 +524,7 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
         else:
             # For elements with children, only use direct text nodes
             direct_texts = [
-                t.strip() for t in tag.find_all(string=True, recursive=False)
-                if t.strip()
+                t.strip() for t in tag.find_all(string=True, recursive=False) if t.strip()
             ]
             text = " ".join(direct_texts) if direct_texts else None
 
@@ -412,15 +537,19 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
             value = _parse_raw_price(raw)
             if value is None:
                 continue
+            if _is_noise_candidate(tag, raw):
+                continue
 
             score = _score_candidate(tag, value)
             source_tokens = ", ".join(sorted(_get_element_tokens(tag)))[:80]
-            candidates.append(_Candidate(
-                text=text[:100],
-                value=value,
-                score=score,
-                source=f"<{tag.name}> tokens=[{source_tokens}]",
-            ))
+            candidates.append(
+                _Candidate(
+                    text=text[:100],
+                    value=value,
+                    score=score,
+                    source=f"<{tag.name}> tokens=[{source_tokens}]",
+                )
+            )
 
     if not candidates:
         return None
@@ -433,20 +562,30 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
     if best.score < 0:
         logger.info(
             "Smart scan: rejected %s (score=%.1f, source=%s) from %d candidates",
-            best.value, best.score, best.source, len(candidates),
+            best.value,
+            best.score,
+            best.source,
+            len(candidates),
         )
         return None
 
     logger.info(
         "Smart scan: picked %s (score=%.1f, source=%s) from %d candidates",
-        best.value, best.score, best.source, len(candidates),
+        best.value,
+        best.score,
+        best.source,
+        len(candidates),
     )
 
     # Log top 3 for debugging
     for i, c in enumerate(candidates[:3]):
         logger.debug(
             "  Candidate #%d: value=%d score=%.1f text='%s' source=%s",
-            i, c.value, c.score, c.text, c.source,
+            i,
+            c.value,
+            c.score,
+            c.text,
+            c.source,
         )
 
     return str(best.value)

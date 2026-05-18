@@ -11,6 +11,12 @@ from typing import TypeVar
 
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 
+from price_crawler.core.constants import (
+    BLOCKED_RESOURCE_TYPES,
+    BROWSER,
+    MAX_CONCURRENCY,
+)
+
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
@@ -41,7 +47,7 @@ class BrowserManager:
         self.headless = headless
         self.user_data_dir = Path(user_data_dir).resolve() if user_data_dir else None
         self.browser_channel = browser_channel
-        self.concurrency = 1 if self.user_data_dir else max(1, min(concurrency, 5))
+        self.concurrency = 1 if self.user_data_dir else max(1, min(concurrency, MAX_CONCURRENCY))
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._persistent_context: BrowserContext | None = None
@@ -71,14 +77,10 @@ class BrowserManager:
             )
             self._persistent_context = await self._playwright.chromium.launch_persistent_context(
                 user_data_dir=str(self.user_data_dir),
-                locale="vi-VN",
-                timezone_id="Asia/Ho_Chi_Minh",
-                viewport={"width": 1366, "height": 768},
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
+                locale=BROWSER.locale,
+                timezone_id=BROWSER.timezone,
+                viewport={"width": BROWSER.viewport_width, "height": BROWSER.viewport_height},
+                user_agent=BROWSER.user_agent,
                 **launch_options,
             )
             await self._configure_route(self._persistent_context)
@@ -99,7 +101,7 @@ class BrowserManager:
             return
 
         async def route_handler(route):
-            if route.request.resource_type in {"image", "media", "font"}:
+            if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
                 await route.abort()
             else:
                 await route.continue_()
@@ -115,14 +117,10 @@ class BrowserManager:
             raise RuntimeError("BrowserManager is not started")
 
         context = await self._browser.new_context(
-            locale="vi-VN",
-            timezone_id="Asia/Ho_Chi_Minh",
-            viewport={"width": 1366, "height": 768},
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
+            locale=BROWSER.locale,
+            timezone_id=BROWSER.timezone,
+            viewport={"width": BROWSER.viewport_width, "height": BROWSER.viewport_height},
+            user_agent=BROWSER.user_agent,
         )
         await self._configure_route(context)
         return context

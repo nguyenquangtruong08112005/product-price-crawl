@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 import httpx
 
+from price_crawler.core.constants import GOOGLE_BLOCKED_PATTERNS
 from price_crawler.core.input_parser import normalize_domain
 
 logger = logging.getLogger(__name__)
@@ -22,12 +23,8 @@ GOOGLE_HOSTS = {
     "webcache.googleusercontent.com",
 }
 
-BLOCKED_PATTERNS = (
-    "captcha",
-    "unusual traffic",
-    "our systems have detected unusual traffic",
-    "detected unusual traffic",
-)
+# Re-export for backward compatibility.
+BLOCKED_PATTERNS = GOOGLE_BLOCKED_PATTERNS
 
 
 @dataclass(slots=True)

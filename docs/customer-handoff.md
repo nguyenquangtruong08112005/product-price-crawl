@@ -33,15 +33,41 @@ Default customer provider order:
 CloakGoogle -> DuckDuckGo
 ```
 
-Domain mode still starts with direct site search before provider fallback:
+Domain mode uses the site's own behavior before external search:
 
 ```text
-Direct Site Search -> CloakGoogle -> DuckDuckGo
+Cached learned site search -> homepage search box discovery -> legacy direct URL -> CloakGoogle -> DuckDuckGo
 ```
+
+External providers are only fallback candidates. The app should validate product
+URLs and prices before stopping at a provider result.
 
 Google CSE and Tavily are internal-only fallback providers. Enable them only when
 you are testing or operating the tool yourself and are willing to pay/monitor the
 usage.
+
+## Learned Domain Data
+
+The app stores learned search behavior in:
+
+```text
+data/domain_knowledge.sqlite3
+```
+
+If a website changes its search URL or UI and results become stale, reset only
+that domain so the app can relearn it on the next run:
+
+```cmd
+.\.venv\Scripts\python.exe tools\inspect_domain_knowledge.py --reset-domain example.com --yes
+```
+
+Inspect learned data:
+
+```cmd
+.\.venv\Scripts\python.exe tools\inspect_domain_knowledge.py --domain example.com
+```
+
+Do not ask the customer to edit this file manually.
 
 ## Build Reminder
 
@@ -49,6 +75,8 @@ Before packaging:
 
 1. Check `.env` and remove personal keys.
 2. Confirm `.env.example` keeps both API-provider flags disabled.
-3. Run the test suite.
-4. Build with PyInstaller `onedir`.
-5. Launch the built app once and confirm the UI has no API-key fields.
+3. Confirm `PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD` is reasonable for the handoff
+   workflow.
+4. Run the test suite.
+5. Build with PyInstaller `onedir`.
+6. Launch the built app once and confirm the UI has no API-key fields.

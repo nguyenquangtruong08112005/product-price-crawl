@@ -21,12 +21,13 @@ When the user provides domains, the app avoids general Google search first.
 
 ```text
 keyword + domain
-  -> SiteSearchProvider builds the site's internal search URL
+  -> cached SQLite search pattern if trusted
+  -> homepage search UI discovery if cache is missing or stale
+  -> legacy direct URL builder as compatibility fallback
   -> rendered listing HTML is fetched when CloakBrowser is available
-  -> product links are parsed from the listing page
-  -> best product URL is selected
-  -> price extraction runs
-  -> provider-chain search with domain filter is used only as fallback
+  -> product cards, URLs, and listing prices are parsed
+  -> detail pages are opened only when listing prices are missing or suspicious
+  -> provider candidates with domain filter are used only as fallback
 ```
 
 This path is the most practical option for customer-provided domains because it
@@ -39,12 +40,12 @@ When the user only provides keywords, the app needs an external discovery source
 
 ```text
 keyword only
-  -> CloakGoogle if cloakbrowser is installed and not cooling down
-  -> Google Custom Search API if configured
-  -> Tavily if API keys are configured
-  -> DuckDuckGo as free fallback
-  -> up to 5 product URLs
-  -> price extraction runs for each URL
+  -> CloakGoogle candidates if cloakbrowser is installed and not cooling down
+  -> validate candidate URLs/prices
+  -> Google Custom Search API candidates if configured and still needed
+  -> Tavily candidates if explicitly enabled and still needed
+  -> DuckDuckGo candidates as free fallback
+  -> stop after enough validated prices
 ```
 
 Result quality depends on the active provider. API-backed search is usually more
@@ -76,9 +77,9 @@ HTML fixtures.
 
 ## Known Tradeoffs
 
-- Domain mode depends on the known site-search URL patterns in
-  `src/price_crawler/search/site_search.py`. Unknown domains fall back to
-  `https://{domain}/search?q={keyword}`, which may not work for every site.
+- Domain mode now prefers learned/cached search behavior and homepage search UI
+  discovery. The known URL patterns in `src/price_crawler/search/site_search.py`
+  are still present only as a legacy compatibility fallback.
 - CloakBrowser is optional. If it is not installed, Cloak-backed search and
   rendered HTML extraction are skipped.
 - Google Custom Search and Tavily can improve stability but require keys.
@@ -88,7 +89,7 @@ HTML fixtures.
 
 ## Where To Improve Next
 
-1. Add more domain search patterns for the customer's common vendors.
+1. Add pagination/load-more support for long listing pages.
 2. Add focused parsers for high-volume domains where the general extractor is
    repeatedly wrong.
 3. Add integration fixtures from failed real pages and lock the expected result

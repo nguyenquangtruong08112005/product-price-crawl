@@ -92,7 +92,7 @@ class TavilyProvider(SearchProvider):
             # Search in both Vietnamese and English for broader coverage
             body: dict = {
                 "api_key": key,
-                "query": f'"{keyword}" giá mua bán',
+                "query": f'"{keyword}" giá',
                 "search_depth": "basic",
                 "max_results": min(limit + 5, 15),  # over-fetch to compensate for filtering
             }
@@ -163,31 +163,41 @@ class TavilyProvider(SearchProvider):
                         used, limit = _parse_usage_payload(data)
                         remaining = limit - used
                         exhausted = idx in self._exhausted
-                        results.append({
-                            "key_index": idx,
-                            "key_hint": hint,
-                            "used": used,
-                            "limit": limit,
-                            "remaining": remaining,
-                            "exhausted_in_session": exhausted,
-                        })
+                        results.append(
+                            {
+                                "key_index": idx,
+                                "key_hint": hint,
+                                "used": used,
+                                "limit": limit,
+                                "remaining": remaining,
+                                "exhausted_in_session": exhausted,
+                            }
+                        )
                         logger.info(
                             "Tavily key #%d (%s): %d/%d used, %d remaining%s",
-                            idx, hint, used, limit, remaining,
+                            idx,
+                            hint,
+                            used,
+                            limit,
+                            remaining,
                             " [EXHAUSTED this session]" if exhausted else "",
                         )
                     else:
-                        results.append({
+                        results.append(
+                            {
+                                "key_index": idx,
+                                "key_hint": hint,
+                                "error": f"HTTP {resp.status_code}",
+                            }
+                        )
+                except Exception as exc:
+                    results.append(
+                        {
                             "key_index": idx,
                             "key_hint": hint,
-                            "error": f"HTTP {resp.status_code}",
-                        })
-                except Exception as exc:
-                    results.append({
-                        "key_index": idx,
-                        "key_hint": hint,
-                        "error": str(exc),
-                    })
+                            "error": str(exc),
+                        }
+                    )
         return results
 
 
