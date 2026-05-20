@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 import httpx
 
-from price_crawler.core.constants import GOOGLE_BLOCKED_PATTERNS
+from price_crawler.core.constants import GOOGLE_BLOCKED_PATTERNS, TIMEOUTS
 from price_crawler.core.input_parser import normalize_domain
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ class SearchClient:
             "gl": "vn",
         }
 
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with httpx.AsyncClient(timeout=TIMEOUTS.http_client_s) as client:
             response = await client.get("https://www.googleapis.com/customsearch/v1", params=params)
             response.raise_for_status()
             data = response.json()
@@ -77,7 +77,7 @@ class SearchClient:
         query = build_query(keyword, domain)
         search_url = f"https://www.google.com/search?q={quote_plus(query)}&num=10&hl=vi&gl=vn"
         logger.info("Playwright Google query=%s url=%s", query, search_url)
-        await page.goto(search_url, wait_until="domcontentloaded", timeout=30_000)
+        await page.goto(search_url, wait_until="domcontentloaded", timeout=TIMEOUTS.navigation_ms)
 
         html = await page.content()
         if is_blocked_search_page(html):

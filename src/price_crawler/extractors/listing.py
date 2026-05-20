@@ -35,7 +35,7 @@ _PRODUCT_PATH_HINTS = re.compile(
 # URL path segments that indicate non-product pages (categories, blogs, etc.)
 _NON_PRODUCT_PATHS = re.compile(
     r"/(c/|category|danh-muc|blog|tin-tuc|news|review|huong-dan|tu-van"
-    r"|page=|tim-kiem|search|tag/|faq|support|ho-tro|lien-he|contact"
+    r"|page=|tim-kiem|search|tags?|tu-khoa|faq|support|ho-tro|lien-he|contact"
     r"|gioi-thieu|about|chinh-sach|policy|dieu-khoan)",
     re.IGNORECASE,
 )

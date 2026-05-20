@@ -263,3 +263,117 @@ def test_extract_price_ignores_same_price_segment_related_products():
     """
 
     assert extract_price_from_html(html) == "5250000"
+
+
+def test_extract_price_supports_gia_uu_dai_and_uu_dai():
+    # 1. Test "Giá ưu đãi" prefix
+    html_1 = """
+    <html><body>
+      <main>
+        <h1>HP LaserJet M211dw</h1>
+        <div class="product-price">
+          <span>Giá ưu đãi: 3.250.000đ</span>
+        </div>
+      </main>
+    </body></html>
+    """
+    assert extract_price_from_html(html_1) == "3250000"
+
+    # 2. Test "Ưu đãi" prefix
+    html_2 = """
+    <html><body>
+      <main>
+        <h1>HP LaserJet M211dw</h1>
+        <div class="product-price">
+          <span>Ưu đãi: 3.150.000đ</span>
+        </div>
+      </main>
+    </body></html>
+    """
+    assert extract_price_from_html(html_2) == "3150000"
+
+    # 3. Test "Ưu đãi" in discount context does not match if it's a coupon/voucher
+    html_3 = """
+    <html><body>
+      <main>
+        <h1>HP LaserJet M211dw</h1>
+        <div class="price-box">Giá: 3.500.000đ</div>
+        <div class="discount-box">Ưu đãi: Giảm ngay 300.000đ khi thanh toán online</div>
+      </main>
+    </body></html>
+    """
+    assert extract_price_from_html(html_3) == "3500000"
+
+
+def test_extract_price_uses_keyword_proximity_and_conflict_penalty():
+    # 1. Product page for HP M211d, but a related item HP M404dn is listed first.
+    # Without keyword, it might take the first price (related).
+    # With keyword="HP M211d", it should penalty M404dn and boost M211d.
+    html = """
+    <html><body>
+      <main>
+        <div class="product-item" id="other-product">
+          <h3>Máy in HP LaserJet Pro M404dn</h3>
+          <span class="price">7.500.000đ</span>
+        </div>
+        <div class="product-detail">
+          <h1>Máy in HP LaserJet M211d chính hãng</h1>
+          <span class="price">3.250.000đ</span>
+        </div>
+      </main>
+    </body></html>
+    """
+    # Without keyword it takes the first matched price (7500000)
+    assert extract_price_from_html(html) == "7500000"
+    # With keyword="HP M211d" it correctly identifies 3250000
+    assert extract_price_from_html(html, keyword="HP M211d") == "3250000"
+
+
+def test_extract_price_json_ld_name_matching_and_accessory_filtering():
+    # 1. Mismatched model name in JSON-LD
+    html_mismatch = """
+    <html><body>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org/",
+        "@type": "Product",
+        "name": "Máy in Brother HL-L2321D",
+        "offers": {
+          "@type": "Offer",
+          "priceCurrency": "VND",
+          "price": "2990000"
+        }
+      }
+      </script>
+    </body></html>
+    """
+    # Without keyword, it accepts the JSON-LD price
+    assert extract_price_from_html(html_mismatch) == "2990000"
+    # With mismatched keyword, it ignores it
+    assert extract_price_from_html(html_mismatch, keyword="Canon LBP2900") is None
+    # With matching keyword, it accepts it
+    assert extract_price_from_html(html_mismatch, keyword="Brother L2321D") == "2990000"
+
+    # 2. Accessory/Toner filtering in JSON-LD when searching for a printer
+    html_accessory = """
+    <html><body>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org/",
+        "@type": "Product",
+        "name": "Hộp mực máy in Canon LBP 2900 (Cartridge 303)",
+        "offers": {
+          "@type": "Offer",
+          "priceCurrency": "VND",
+          "price": "250000"
+        }
+      }
+      </script>
+    </body></html>
+    """
+    # Without keyword, it returns the accessory price
+    assert extract_price_from_html(html_accessory) == "250000"
+    # With keyword for the printer itself ("Canon 2900"), it should filter out the toner price
+    assert extract_price_from_html(html_accessory, keyword="Canon LBP 2900") is None
+    # But if the user is explicitly searching for the toner, it should be allowed
+    assert extract_price_from_html(html_accessory, keyword="Hộp mực Canon 2900") == "250000"

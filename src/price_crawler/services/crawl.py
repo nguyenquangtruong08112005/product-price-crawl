@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import datetime
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from price_crawler.browser.manager import BrowserManager
 from price_crawler.core.config import (
@@ -21,6 +21,7 @@ from price_crawler.core.config import (
 from price_crawler.core.constants import (
     MIN_CREDIBLE_PRICE,
     PRICE_BLOCKED,
+    PRICE_CONTACT,
     PRICE_ERROR,
     PRICE_NOT_FOUND,
 )
@@ -554,7 +555,7 @@ async def _extract_results_from_listing(
             )
             results.append(result)
 
-    return [r for r in results if _is_validated_result(r)]
+    return [r for r in results if _is_displayable_result(r)]
 
 
 def _record_domain_observation(
@@ -590,6 +591,7 @@ async def _extract_product_price(
     *,
     allow_browser_fallback: bool = True,
     http_timeout_s: float | None = None,
+    keyword: str = "",
 ) -> CrawlResult:
     """Extract price from a product page URL.
 
@@ -611,7 +613,7 @@ async def _extract_product_price(
     try:
         # ① HTTP first — fast, no browser overhead
         logger.info("Extracting price (HTTP). url=%s", url)
-        price = await extract_price_http(url, timeout_s=http_timeout_s)
+        price = await extract_price_http(url, timeout_s=http_timeout_s, keyword=keyword)
         if price:
             logger.info(
                 "EXTRACT_STAGE_OK stage=http url=%s price=%s elapsed_s=%.2f",
@@ -637,7 +639,7 @@ async def _extract_product_price(
         # ② DomainPage session — reuses existing tab (no new tab)
         if session is not None:
             logger.info("EXTRACT_STAGE_START stage=session url=%s", url)
-            price = await session.extract_price(url)
+            price = await session.extract_price(url, keyword=keyword)
             if price:
                 logger.info(
                     "EXTRACT_STAGE_OK stage=session url=%s price=%s elapsed_s=%.2f",
@@ -655,7 +657,7 @@ async def _extract_product_price(
         # ③ CloakBrowser single-shot — opens new tab
         if cloak.available:
             logger.info("EXTRACT_STAGE_START stage=cloak url=%s", url)
-            price = await cloak.extract_price(url)
+            price = await cloak.extract_price(url, timeout_s=http_timeout_s, keyword=keyword)
             if price:
                 logger.info(
                     "EXTRACT_STAGE_OK stage=cloak url=%s price=%s elapsed_s=%.2f",
@@ -674,7 +676,7 @@ async def _extract_product_price(
         logger.info("EXTRACT_STAGE_START stage=playwright url=%s", url)
 
         async def extract_task(page):
-            return await extract_price(page, url)
+            return await extract_price(page, url, timeout_s=http_timeout_s, keyword=keyword)
 
         price = await browser.with_page(
             extract_task,
@@ -726,12 +728,12 @@ async def _extract_product_price(
 # ------------------------------------------------------------------
 
 
-def _is_validated_result(result: CrawlResult) -> bool:
-    """Return True if the CrawlResult should count as a valid product price.
+def _is_displayable_result(result: CrawlResult) -> bool:
+    """Return True if the CrawlResult is valid/displayable (includes contact info).
 
-    A result fails validation when:
+    A result is rejected when:
     - Status is blocked or error.
-    - Price is a placeholder (not found, contact, blocked, error).
+    - Price is missing or indicates a block/error.
     - Price is a number below the credible threshold.
     """
     if result.status in (STATUS_BLOCKED, STATUS_ERROR):
@@ -740,10 +742,29 @@ def _is_validated_result(result: CrawlResult) -> bool:
         return False
     if result.price in (PRICE_NOT_FOUND, PRICE_BLOCKED, PRICE_ERROR):
         return False
-    # "Liên hệ" is contact-only, not a numeric price
+    # "Liên hệ" is a valid state for out-of-stock or contact-to-buy items
     from price_crawler.core.constants import PRICE_CONTACT
 
     if result.price == PRICE_CONTACT:
+        return True
+    price_text = str(result.price).strip().lower()
+    if any(token in price_text for token in ("call", "contact", "liên hệ", "lien he")):
+        return True
+    try:
+        return parse_price_value(result.price) is not None
+    except (ValueError, TypeError):
+        # Non-numeric price string — treat as valid (e.g. "2.990.000₫")
+        digits = re.sub(r"\D", "", price_text)
+        return bool(digits) and int(digits) >= MIN_CREDIBLE_PRICE
+
+
+def _has_numeric_price(result: CrawlResult) -> bool:
+    """Return True if the result has a valid numeric price (not Contact/Call/Liên hệ)."""
+    if result.status in (STATUS_BLOCKED, STATUS_ERROR):
+        return False
+    if not result.price:
+        return False
+    if result.price in (PRICE_NOT_FOUND, PRICE_BLOCKED, PRICE_ERROR, PRICE_CONTACT):
         return False
     price_text = str(result.price).strip().lower()
     if any(token in price_text for token in ("call", "contact", "liên hệ", "lien he")):
@@ -751,9 +772,49 @@ def _is_validated_result(result: CrawlResult) -> bool:
     try:
         return parse_price_value(result.price) is not None
     except (ValueError, TypeError):
-        # Non-numeric price string — treat as valid (e.g. "2.990.000₫")
         digits = re.sub(r"\D", "", price_text)
         return bool(digits) and int(digits) >= MIN_CREDIBLE_PRICE
+
+
+_TRACKING_QUERY_KEYS = {
+    "fbclid",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "mc_cid",
+    "mc_eid",
+    "msclkid",
+    "srsltid",
+}
+
+
+def _url_identity_key(url: str | None) -> str:
+    """Return a stable key for product URL de-duplication.
+
+    Search engines often return the same product URL twice, with one result
+    carrying tracking query parameters such as ``srsltid`` or ``utm_*``.
+    Keep meaningful query parameters, but ignore known tracking noise.
+    """
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return url.strip()
+
+    query_pairs = []
+    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+        key_lower = key.lower()
+        if key_lower.startswith("utm_") or key_lower in _TRACKING_QUERY_KEYS:
+            continue
+        query_pairs.append((key, value))
+
+    scheme = (parsed.scheme or "https").lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/") or parsed.path
+    query = urlencode(sorted(query_pairs), doseq=True)
+    return urlunparse((scheme, netloc, path, "", query, ""))
 
 
 async def _try_candidates(
@@ -774,14 +835,21 @@ async def _try_candidates(
     Unlike the old "first URL wins" approach, this function:
     1. Iterates through *ranked* candidates (best first).
     2. Extracts price from each.
-    3. Validates the result with ``_is_validated_result()``.
+    3. Checks if the result is displayable via ``_is_displayable_result()``.
     4. Logs the exact reason for skipping invalid candidates.
     5. Stops when enough valid results are collected.
     """
     valid: list[CrawlResult] = []
     invalid: list[CrawlResult] = []
 
+    seen_candidate_urls: set[str] = set()
     for idx, url in enumerate(urls, start=1):
+        url_key = _url_identity_key(url)
+        if url_key and url_key in seen_candidate_urls:
+            logger.info("CANDIDATE_SKIP_DUPLICATE url=%s key=%s", url, url_key)
+            continue
+        if url_key:
+            seen_candidate_urls.add(url_key)
         _emit(progress, f"    Candidate {idx}/{len(urls)}: {url}")
         try:
             result = await asyncio.wait_for(
@@ -792,6 +860,7 @@ async def _try_candidates(
                     cloak,
                     allow_browser_fallback=allow_browser_fallback,
                     http_timeout_s=http_timeout_s,
+                    keyword=keyword,
                 ),
                 timeout=candidate_timeout_s,
             )
@@ -810,17 +879,19 @@ async def _try_candidates(
                 error="candidate_timeout",
             )
 
-        if _is_validated_result(result):
+        if _is_displayable_result(result):
             valid.append(result)
+            numeric_count = sum(1 for r in valid if _has_numeric_price(r))
             logger.info(
-                "CANDIDATE_ACCEPT valid=%d/%d url=%s price=%s status=%s",
+                "CANDIDATE_ACCEPT valid=%d (numeric=%d/%d) url=%s price=%s status=%s",
                 len(valid),
+                numeric_count,
                 min_valid,
                 url,
                 result.price,
                 result.status,
             )
-            if len(valid) >= min_valid:
+            if numeric_count >= min_valid:
                 break
         else:
             invalid.append(result)
@@ -906,24 +977,39 @@ async def _try_candidates_parallel(
                 )
             return idx, result
 
-    tasks = [asyncio.create_task(extract_one(idx, url)) for idx, url in enumerate(urls, start=1)]
+    unique_urls: list[str] = []
+    seen_candidate_urls: set[str] = set()
+    for url in urls:
+        url_key = _url_identity_key(url)
+        if url_key and url_key in seen_candidate_urls:
+            logger.info("CANDIDATE_SKIP_DUPLICATE url=%s key=%s", url, url_key)
+            continue
+        if url_key:
+            seen_candidate_urls.add(url_key)
+        unique_urls.append(url)
+
+    tasks = [
+        asyncio.create_task(extract_one(idx, url)) for idx, url in enumerate(unique_urls, start=1)
+    ]
     valid: list[tuple[int, CrawlResult]] = []
     invalid: list[tuple[int, CrawlResult]] = []
 
     try:
         for completed in asyncio.as_completed(tasks):
             idx, result = await completed
-            if _is_validated_result(result):
+            if _is_displayable_result(result):
                 valid.append((idx, result))
+                numeric_count = sum(1 for _, r in valid if _has_numeric_price(r))
                 logger.info(
-                    "CANDIDATE_ACCEPT valid=%d/%d url=%s price=%s status=%s",
+                    "CANDIDATE_ACCEPT valid=%d (numeric=%d/%d) url=%s price=%s status=%s",
                     len(valid),
+                    numeric_count,
                     min_valid,
                     result.url,
                     result.price,
                     result.status,
                 )
-                if len(valid) >= min_valid:
+                if numeric_count >= min_valid:
                     for task in tasks:
                         if not task.done():
                             task.cancel()
@@ -992,6 +1078,7 @@ async def _search_domain_with_listing_fallback(
 
         ranked = _rank_candidate_urls(keyword, urls)
         if ranked:
+            numeric_count = sum(1 for r in valid if _has_numeric_price(r))
             provider_results = await _try_candidates(
                 ranked[:candidate_limit],
                 keyword=keyword,
@@ -999,20 +1086,23 @@ async def _search_domain_with_listing_fallback(
                 browser=browser,
                 cloak=cloak,
                 progress=progress,
-                min_valid=max(1, min_valid - len(valid)),
+                min_valid=max(1, min_valid - numeric_count),
                 candidate_timeout_s=candidate_timeout_s,
             )
-            provider_valid = [r for r in provider_results if _is_validated_result(r)]
-            provider_invalid = [r for r in provider_results if not _is_validated_result(r)]
+            provider_valid = [r for r in provider_results if _is_displayable_result(r)]
+            provider_invalid = [r for r in provider_results if not _is_displayable_result(r)]
             for result in provider_valid:
-                if result.url not in seen_urls:
-                    seen_urls.add(result.url)
+                result_key = _url_identity_key(result.url)
+                if result_key not in seen_urls:
+                    seen_urls.add(result_key)
                     valid.append(result)
-            if len(valid) >= min_valid:
-                return valid[:min_valid]
+            numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+            if numeric_count >= min_valid:
+                return valid
             for result in provider_invalid:
-                if result.url and result.url not in seen_urls:
-                    seen_urls.add(result.url)
+                result_key = _url_identity_key(result.url)
+                if result.url and result_key not in seen_urls:
+                    seen_urls.add(result_key)
                     invalid_fillers.append(_as_visible_failure(result))
 
         listing_candidates = _rank_listing_candidate_urls(keyword, urls, domain)
@@ -1025,9 +1115,10 @@ async def _search_domain_with_listing_fallback(
             listing_candidates,
         )
         for listing_url in listing_candidates[: min(5, candidate_limit)]:
-            if listing_url in seen_urls:
+            listing_key = _url_identity_key(listing_url)
+            if listing_key in seen_urls:
                 continue
-            seen_urls.add(listing_url)
+            seen_urls.add(listing_key)
             _emit(progress, f"    Thử đọc listing liên quan: {listing_url}")
             html = await _fetch_listing_html(listing_url, session, cloak)
             if not html:
@@ -1038,11 +1129,12 @@ async def _search_domain_with_listing_fallback(
                     listing_url,
                 )
                 continue
+            numeric_count = sum(1 for r in valid if _has_numeric_price(r))
             listing_results = await _extract_results_from_listing(
                 keyword=keyword,
                 listing_url=listing_url,
                 html=html,
-                limit=max(1, min_valid - len(valid)),
+                limit=max(1, min_valid - numeric_count),
                 session=session,
                 browser=browser,
                 cloak=cloak,
@@ -1057,12 +1149,14 @@ async def _search_domain_with_listing_fallback(
                     listing_url,
                     len(listing_results),
                 )
-                if len(valid) >= min_valid:
-                    return valid[:min_valid]
+                numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+                if numeric_count >= min_valid:
+                    return valid
 
-    if len(valid) >= min_valid:
-        return valid[:min_valid]
-    needed = max(0, min_valid - len(valid))
+    numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+    if numeric_count >= min_valid:
+        return valid
+    needed = max(0, min_valid - numeric_count)
     return [*valid, *invalid_fillers[:needed]]
 
 
@@ -1086,7 +1180,7 @@ async def _search_with_quality_gate(
     """Search providers sequentially and stop only after validated prices."""
     valid: list[CrawlResult] = []
     invalid_fillers: list[CrawlResult] = []
-    seen_urls: set[str] = set(exclude_urls) if exclude_urls else set()
+    seen_urls: set[str] = {_url_identity_key(url) for url in exclude_urls or set()}
 
     async for provider_name, urls in chain.iter_search(
         keyword,
@@ -1121,7 +1215,9 @@ async def _search_with_quality_gate(
             continue
         provider_valid_count = 0
         provider_attempted = 0
-        ranked_candidates = [url for url in ranked if url not in seen_urls][:candidate_limit]
+        ranked_candidates = [
+            url for url in ranked if _url_identity_key(url) not in seen_urls
+        ][:candidate_limit]
         if not ranked_candidates:
             logger.info(
                 "Provider %s has no unseen URL candidates for keyword=%s",
@@ -1129,8 +1225,9 @@ async def _search_with_quality_gate(
                 keyword,
             )
             continue
-        while ranked_candidates and len(valid) < min_valid:
-            remaining_needed = max(1, min_valid - len(valid))
+        numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+        while ranked_candidates and numeric_count < min_valid:
+            remaining_needed = max(1, min_valid - numeric_count)
             batch = ranked_candidates[:remaining_needed]
             ranked_candidates = ranked_candidates[remaining_needed:]
             provider_attempted += len(batch)
@@ -1159,26 +1256,30 @@ async def _search_with_quality_gate(
                 candidate_timeout_s=candidate_timeout_s,
             )
 
-            provider_valid = [r for r in provider_results if _is_validated_result(r)]
-            provider_invalid = [r for r in provider_results if not _is_validated_result(r)]
+            provider_valid = [r for r in provider_results if _is_displayable_result(r)]
+            provider_invalid = [r for r in provider_results if not _is_displayable_result(r)]
             if provider_valid:
                 provider_valid_count += len(provider_valid)
                 for result in provider_valid:
-                    if result.url not in seen_urls:
-                        seen_urls.add(result.url)
+                    result_key = _url_identity_key(result.url)
+                    if result_key not in seen_urls:
+                        seen_urls.add(result_key)
                         valid.append(result)
-                if len(valid) >= min_valid:
+                numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+                if numeric_count >= min_valid:
                     logger.info(
-                        "Provider fallback satisfied by %s. valid=%d/%d attempted=%d",
+                        "Provider fallback satisfied by %s. valid=%d (numeric=%d/%d) attempted=%d",
                         provider_name,
                         len(valid),
+                        numeric_count,
                         min_valid,
                         provider_attempted,
                     )
-                    return valid[:min_valid]
+                    return valid
             for result in provider_invalid:
-                if result.url and result.url not in seen_urls:
-                    seen_urls.add(result.url)
+                result_key = _url_identity_key(result.url)
+                if result.url and result_key not in seen_urls:
+                    seen_urls.add(result_key)
                     invalid_fillers.append(_as_visible_failure(result))
                     _emit(
                         progress,
@@ -1190,23 +1291,27 @@ async def _search_with_quality_gate(
                     provider_name,
                     keyword,
                 )
-        if provider_valid_count and len(valid) < min_valid:
+            numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+        numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+        if provider_valid_count and numeric_count < min_valid:
             logger.info(
-                "Provider %s exhausted candidates for keyword=%s with valid=%d/%d",
+                "Provider %s exhausted candidates for keyword=%s with valid=%d (numeric=%d/%d)",
                 provider_name,
                 keyword,
                 len(valid),
+                numeric_count,
                 min_valid,
             )
 
-    if len(valid) >= min_valid:
-        return valid[:min_valid]
+    numeric_count = sum(1 for r in valid if _has_numeric_price(r))
+    if numeric_count >= min_valid:
+        return valid
 
-    needed = max(0, min_valid - len(valid))
+    needed = max(0, min_valid - numeric_count)
     if needed:
         _emit(
             progress,
-            f"    Chỉ lấy được {len(valid)}/{min_valid} giá hợp lệ; "
+            f"    Chỉ lấy được {len(valid)} ({numeric_count} số) /{min_valid} giá hợp lệ; "
             f"điền thêm {min(needed, len(invalid_fillers))} URL liên quan bị thiếu giá.",
         )
     return [*valid, *invalid_fillers[:needed]]
@@ -1405,7 +1510,7 @@ async def _crawl_open_search(
                 break
 
             outlier_urls = {r.url for r in outliers}
-            already_seen = {r.url for r in kw_results if r.url}
+            already_seen = {_url_identity_key(r.url) for r in kw_results if r.url}
             kept = [r for r in kw_results if r.url not in outlier_urls]
             need = len(outliers)
 
@@ -1439,7 +1544,9 @@ async def _crawl_open_search(
             )
 
             new_valid = [
-                r for r in replacements if _is_validated_result(r) and r.url not in already_seen
+                r
+                for r in replacements
+                if _is_displayable_result(r) and _url_identity_key(r.url) not in already_seen
             ]
             logger.info(
                 "OUTLIER_REPLACE_DONE keyword=%s round=%d replacements_found=%d",
@@ -1674,7 +1781,7 @@ async def _crawl_one_open_search_keyword(
             break
 
         outlier_urls = {r.url for r in outliers}
-        already_seen = {r.url for r in kw_results if r.url}
+        already_seen = {_url_identity_key(r.url) for r in kw_results if r.url}
         kept = [r for r in kw_results if r.url not in outlier_urls]
         need = len(outliers)
 
@@ -1708,7 +1815,9 @@ async def _crawl_one_open_search_keyword(
         )
 
         new_valid = [
-            r for r in replacements if _is_validated_result(r) and r.url not in already_seen
+            r
+            for r in replacements
+            if _is_displayable_result(r) and _url_identity_key(r.url) not in already_seen
         ]
         logger.info(
             "OUTLIER_REPLACE_DONE keyword=%s round=%d replacements_found=%d",
@@ -1763,7 +1872,7 @@ def _rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
     if not clean_urls:
         return []
 
-    kw_lower = keyword.lower().strip()
+    kw_tokens = [t for t in keyword.lower().strip().split() if t]
     scored: list[tuple[int, str]] = []
 
     for url in clean_urls:
@@ -1774,7 +1883,8 @@ def _rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
             continue
 
         score = 0
-        if kw_lower in path:
+        # If all keyword tokens are in the path, give a base score
+        if all(token in path for token in kw_tokens):
             score += 50
             slug = path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
             # Prefer shorter, more specific slugs
@@ -1837,7 +1947,7 @@ def _rank_listing_candidate_urls(keyword: str, urls: list[str], domain: str) -> 
 
 _JUNK_PATH_PATTERNS = re.compile(
     r"/(blog|cong-nghe|tin-tuc|news|review|danh-gia|tu-van|huong-dan"
-    r"|c/|category|danh-muc|tag/"
+    r"|c/|category|danh-muc|tags?|tu-khoa"
     r"|tim-kiem|search|may-in\?page="
     r"|gioi-thieu|about|lien-he|contact"
     r"|chinh-sach|policy|dieu-khoan"
@@ -1850,7 +1960,6 @@ def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
     """Filter out junk URLs from Google results."""
     from price_crawler.extractors.listing import _ACCESSORY_PATHS
 
-    kw_lower = keyword.lower().strip()
     filtered: list[str] = []
 
     for url in urls:
@@ -1871,13 +1980,60 @@ def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
             logger.info("SEARCH_FILTER_SKIP url=%s reason=accessory keyword=%s", url, keyword)
             continue
 
-        if kw_lower and kw_lower not in searchable_url:
-            logger.info(
-                "SEARCH_FILTER_SKIP url=%s reason=keyword_not_in_url keyword=%s",
-                url,
-                keyword,
-            )
-            continue
+        # Check keyword presence and prevent model mismatch (e.g., m211d vs m211dw)
+        kw_tokens = [t for t in keyword.lower().strip().split() if t]
+        if kw_tokens:
+            has_all_tokens = True
+            is_mismatch = False
+            
+            for token in kw_tokens:
+                if token not in searchable_url:
+                    has_all_tokens = False
+                    break
+                    
+                # Strict model variant check: If a token contains numbers (like m211d),
+                # it should NOT be immediately followed by another letter/digit in the URL
+                # otherwise it's a different variant (like m211dw).
+                if any(c.isdigit() for c in token):
+                    # Find all occurrences of token in searchable_url
+                    start = 0
+                    token_mismatched_everywhere = True
+                    while True:
+                        idx = searchable_url.find(token, start)
+                        if idx == -1:
+                            break
+                        
+                        next_char_idx = idx + len(token)
+                        if next_char_idx < len(searchable_url):
+                            next_char = searchable_url[next_char_idx]
+                            # If followed by a-z or 0-9, it's a variant mismatch (e.g. m211d + w)
+                            if next_char.isalnum():
+                                start = next_char_idx
+                                continue  # this occurrence is a mismatch, try to find another
+                        
+                        # If we reach here, we found at least one occurrence that is NOT a mismatch
+                        token_mismatched_everywhere = False
+                        break
+                        
+                    if token_mismatched_everywhere:
+                        is_mismatch = True
+                        break
+
+            if not has_all_tokens:
+                logger.info(
+                    "SEARCH_FILTER_SKIP url=%s reason=keyword_not_in_url keyword=%s",
+                    url,
+                    keyword,
+                )
+                continue
+                
+            if is_mismatch:
+                logger.info(
+                    "SEARCH_FILTER_SKIP url=%s reason=model_variant_mismatch keyword=%s",
+                    url,
+                    keyword,
+                )
+                continue
 
         logger.info("SEARCH_FILTER_KEEP url=%s keyword=%s", url, keyword)
         filtered.append(url)

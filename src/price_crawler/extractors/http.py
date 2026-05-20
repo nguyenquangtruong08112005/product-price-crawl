@@ -35,7 +35,9 @@ def _is_challenge_page(html: str) -> bool:
     return hits >= 2
 
 
-async def extract_price_http(url: str, *, timeout_s: float | None = None) -> str | None:
+async def extract_price_http(
+    url: str, *, timeout_s: float | None = None, keyword: str = ""
+) -> str | None:
     """Try to extract a price using plain HTTP + extraction pipeline.
 
     Returns the price string on success, or ``None`` if extraction
@@ -80,7 +82,7 @@ async def extract_price_http(url: str, *, timeout_s: float | None = None) -> str
             return None
 
         # Unified extraction pipeline: extruct → trafilatura → smart scan
-        price = extract_price_from_html(html, url=url)
+        price = extract_price_from_html(html, url=url, keyword=keyword)
         if price:
             logger.info("HTTP price=%s url=%s", price, url)
             return price

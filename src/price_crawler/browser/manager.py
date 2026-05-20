@@ -100,8 +100,29 @@ class BrowserManager:
         if self._route_configured and context is self._persistent_context:
             return
 
+        TRACKING_DOMAINS = (
+            "google-analytics.com",
+            "googletagmanager.com",
+            "facebook.net",
+            "facebook.com",
+            "doubleclick.net",
+            "zopim.com",
+            "tawk.to",
+            "crisp.chat",
+            "hotjar.com",
+            "mixpanel.com",
+            "segment.io",
+            "criteo.com",
+            "adnxs.com",
+            "amazon-adsystem.com",
+            "connect.facebook.net",
+        )
+
         async def route_handler(route):
+            url = route.request.url.lower()
             if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
+                await route.abort()
+            elif any(domain in url for domain in TRACKING_DOMAINS):
                 await route.abort()
             else:
                 await route.continue_()

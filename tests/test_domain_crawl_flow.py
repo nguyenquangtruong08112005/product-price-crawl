@@ -431,3 +431,16 @@ def test_open_search_parallel_limits_active_keywords(monkeypatch):
     assert max_active == 3
     assert [result.keyword for result in results] == [f"k{i}" for i in range(1, 11)]
     assert sorted(completed_indexes) == list(range(1, 11))
+
+
+def test_filter_google_urls_excludes_tag_pages():
+    urls = [
+        "https://chauapc.com.vn/tu-khoa/canon-mf-443dw-gia-re",
+        "https://mucinsaigon.com/tu-khoa-san-pham/b7810dw",
+        "https://thiensoncomputer.vn/tags/may-in-hp-laserjet-pro-m404dn-gia-re/",
+        "https://other.com/may-in-hp-laserjet-pro-m404dn",
+    ]
+    filtered = crawl._filter_google_urls("m404dn", urls)
+    # Only the last one should remain, since the first three are tag/keyword/tags pages
+    assert len(filtered) == 1
+    assert filtered[0] == "https://other.com/may-in-hp-laserjet-pro-m404dn"

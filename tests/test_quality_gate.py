@@ -22,71 +22,90 @@ from price_crawler.core.models import (
 from price_crawler.search.base import ProviderChain, SearchProvider
 from price_crawler.services.crawl import (
     _extract_results_from_listing,
-    _is_validated_result,
+    _has_numeric_price,
+    _is_displayable_result,
     _rank_candidate_urls,
     _rank_listing_candidate_urls,
     _rejection_reason,
     _search_with_quality_gate,
     _try_candidates,
     _try_candidates_parallel,
+    _url_identity_key,
 )
 
-# ── _is_validated_result ──────────────────────────────────────────
+# ── _is_displayable_result ──────────────────────────────────────────
 
 
-def test_valid_numeric_price_passes_quality_gate():
+def test_valid_numeric_price_is_displayable():
     result = CrawlResult(url="https://x.test/p", price="3990000", status=STATUS_OK)
-    assert _is_validated_result(result) is True
+    assert _is_displayable_result(result) is True
 
 
-def test_blocked_status_fails_quality_gate():
+def test_blocked_status_not_displayable():
     result = CrawlResult(url="https://x.test/p", price="3990000", status=STATUS_BLOCKED)
-    assert _is_validated_result(result) is False
+    assert _is_displayable_result(result) is False
 
 
-def test_error_status_fails_quality_gate():
+def test_error_status_not_displayable():
     result = CrawlResult(
         url="https://x.test/p",
         price=PRICE_ERROR,
         status=STATUS_ERROR,
         error="timeout",
     )
-    assert _is_validated_result(result) is False
+    assert _is_displayable_result(result) is False
 
 
-def test_not_found_price_fails_quality_gate():
+def test_not_found_price_not_displayable():
     result = CrawlResult(url="https://x.test/p", price=PRICE_NOT_FOUND)
-    assert _is_validated_result(result) is False
+    assert _is_displayable_result(result) is False
 
 
-def test_contact_price_fails_quality_gate():
+def test_contact_price_is_displayable():
     result = CrawlResult(url="https://x.test/p", price=PRICE_CONTACT, status=STATUS_OK)
-    assert _is_validated_result(result) is False
+    assert _is_displayable_result(result) is True
 
 
-def test_below_threshold_price_fails_quality_gate():
+def test_below_threshold_price_not_displayable():
     low_price = str(MIN_CREDIBLE_PRICE - 1)
     result = CrawlResult(url="https://x.test/p", price=low_price, status=STATUS_OK)
-    assert _is_validated_result(result) is False
+    assert _is_displayable_result(result) is False
 
 
-def test_threshold_price_passes_quality_gate():
+def test_threshold_price_is_displayable():
     result = CrawlResult(
         url="https://x.test/p",
         price=str(MIN_CREDIBLE_PRICE),
         status=STATUS_OK,
     )
-    assert _is_validated_result(result) is True
+    assert _is_displayable_result(result) is True
 
 
-def test_dotted_numeric_price_passes_quality_gate():
+def test_dotted_numeric_price_is_displayable():
     result = CrawlResult(url="https://x.test/p", price="3.990.000 đ", status=STATUS_OK)
-    assert _is_validated_result(result) is True
+    assert _is_displayable_result(result) is True
 
 
-def test_call_text_fails_quality_gate():
+def test_url_identity_ignores_search_tracking_query():
+    base = "https://www.dienmayxanh.com/may-in/laser-trang-den-hp-laserjet-m211d-9yf82a"
+    tracked = (
+        "https://www.dienmayxanh.com/may-in/laser-trang-den-hp-laserjet-m211d-9yf82a"
+        "?srsltid=AfmBOorgQY5xmzxPn9k1vDskNaJMoQSdzQrC5z7sTr4N31h1Tv4AvbgS"
+    )
+
+    assert _url_identity_key(base) == _url_identity_key(tracked)
+
+
+def test_url_identity_keeps_meaningful_query():
+    first = "https://shop.test/product.php?id=1&utm_source=google"
+    second = "https://shop.test/product.php?id=2&utm_source=google"
+
+    assert _url_identity_key(first) != _url_identity_key(second)
+
+
+def test_call_text_is_displayable():
     result = CrawlResult(url="https://x.test/p", price="call", status=STATUS_OK)
-    assert _is_validated_result(result) is False
+    assert _is_displayable_result(result) is True
 
 
 # ── _rejection_reason ─────────────────────────────────────────────
@@ -216,6 +235,42 @@ def test_try_candidates_stops_after_min_valid():
 
         assert len(results) == 2
         assert call_count == 2  # Should stop after 2, not try all 3
+    finally:
+        crawl_module._extract_product_price = original
+
+
+def test_try_candidates_skips_duplicate_tracking_url():
+    """Same product URL with only tracking query should not be crawled twice."""
+    call_count = 0
+
+    async def fake_extract(url, *_args, **_kwargs):
+        nonlocal call_count
+        call_count += 1
+        return CrawlResult(url=url, price="2990000", status=STATUS_OK)
+
+    import price_crawler.services.crawl as crawl_module
+
+    original = crawl_module._extract_product_price
+
+    try:
+        crawl_module._extract_product_price = fake_extract
+        base = "https://www.dienmayxanh.com/may-in/laser-trang-den-hp-laserjet-m211d-9yf82a"
+        tracked = f"{base}?srsltid=AfmBOorgQY5xmzxPn9k1vDskNaJMoQSdzQrC5z7sTr4N31h1Tv4AvbgS"
+
+        results = asyncio.run(
+            _try_candidates(
+                [base, tracked],
+                keyword="m211d",
+                session=None,
+                browser=object(),
+                cloak=object(),
+                progress=None,
+                min_valid=2,
+            )
+        )
+
+        assert len(results) == 1
+        assert call_count == 1
     finally:
         crawl_module._extract_product_price = original
 
@@ -434,3 +489,112 @@ class _FakeProvider(SearchProvider):
 
     def is_available(self) -> bool:
         return True
+
+
+def test_has_numeric_price():
+    # Valid numeric price
+    assert _has_numeric_price(CrawlResult(url="u", price="3990000", status=STATUS_OK)) is True
+    assert _has_numeric_price(CrawlResult(url="u", price="2.990.000₫", status=STATUS_OK)) is True
+
+    # Contact status/call should NOT have numeric price
+    assert _has_numeric_price(CrawlResult(url="u", price=PRICE_CONTACT, status=STATUS_OK)) is False
+    assert _has_numeric_price(CrawlResult(url="u", price="Liên hệ", status=STATUS_OK)) is False
+    assert _has_numeric_price(CrawlResult(url="u", price="call 123", status=STATUS_OK)) is False
+
+    # Blocked/Error should NOT have numeric price
+    assert _has_numeric_price(
+        CrawlResult(url="u", price="3990000", status=STATUS_BLOCKED)
+    ) is False
+    assert _has_numeric_price(
+        CrawlResult(url="u", price="3990000", status=STATUS_ERROR)
+    ) is False
+    assert _has_numeric_price(
+        CrawlResult(url="u", price=PRICE_NOT_FOUND, status=STATUS_OK)
+    ) is False
+
+
+def test_try_candidates_does_not_stop_early_for_contact():
+    """Should NOT stop after finding contact-only results if min_valid is not reached."""
+    responses = [
+        CrawlResult(url="https://a.test/p1", price=PRICE_CONTACT, status=STATUS_OK),
+        CrawlResult(url="https://a.test/p2", price="3990000", status=STATUS_OK),
+        CrawlResult(url="https://a.test/p3", price="4990000", status=STATUS_OK),
+    ]
+    call_idx = 0
+
+    async def fake_extract(url, *_args, **_kwargs):
+        nonlocal call_idx
+        res = responses[call_idx]
+        call_idx += 1
+        return res
+
+    import price_crawler.services.crawl as crawl_module
+    original = crawl_module._extract_product_price
+
+    try:
+        crawl_module._extract_product_price = fake_extract
+
+        results = asyncio.run(
+            _try_candidates(
+                ["https://a.test/p1", "https://a.test/p2", "https://a.test/p3"],
+                keyword="246dw",
+                session=None,
+                browser=object(),
+                cloak=object(),
+                progress=None,
+                min_valid=1,
+            )
+        )
+
+        # It found p1 (contact) and p2 (numeric).
+        # Since min_valid is 1 numeric price, it has to crawl p2 to get a numeric price.
+        # So it should return both p1 and p2, and call count should be 2.
+        assert len(results) == 2
+        assert call_idx == 2
+        assert results[0].price == PRICE_CONTACT
+        assert results[1].price == "3990000"
+    finally:
+        crawl_module._extract_product_price = original
+
+
+def test_try_candidates_parallel_does_not_stop_early_for_contact():
+    """Parallel mode should NOT stop early if min_valid numeric price is not reached."""
+    responses = [
+        CrawlResult(url="https://a.test/p1", price=PRICE_CONTACT, status=STATUS_OK),
+        CrawlResult(url="https://a.test/p2", price="3990000", status=STATUS_OK),
+        CrawlResult(url="https://a.test/p3", price="4990000", status=STATUS_OK),
+    ]
+    call_idx = 0
+
+    async def fake_extract(url, *_args, **_kwargs):
+        nonlocal call_idx
+        # Sleep to simulate async concurrency
+        await asyncio.sleep(0.01)
+        res = responses[call_idx]
+        call_idx += 1
+        return res
+
+    import price_crawler.services.crawl as crawl_module
+    original = crawl_module._extract_product_price
+
+    try:
+        crawl_module._extract_product_price = fake_extract
+
+        results = asyncio.run(
+            _try_candidates_parallel(
+                ["https://a.test/p1", "https://a.test/p2", "https://a.test/p3"],
+                keyword="246dw",
+                session=None,
+                browser=object(),
+                cloak=object(),
+                progress=None,
+                min_valid=1,
+                candidate_concurrency=1, # sequential inside parallel implementation
+            )
+        )
+
+        assert len(results) == 2
+        assert call_idx == 2
+    finally:
+        crawl_module._extract_product_price = original
+

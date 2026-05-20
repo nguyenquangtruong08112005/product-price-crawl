@@ -16,7 +16,7 @@ _INTER_QUERY_DELAY = 3.5
 
 
 class DuckDuckGoProvider(SearchProvider):
-    """Free, unlimited DuckDuckGo search via the ``duckduckgo_search`` library.
+    """Free, unlimited DuckDuckGo search via the ``ddgs`` library.
 
     This provider never raises ``QuotaExhaustedError`` — it retries with
     exponential back-off on rate-limit and acts as the final safety net
@@ -26,9 +26,9 @@ class DuckDuckGoProvider(SearchProvider):
     def __init__(self) -> None:
         self._ok = True
         try:
-            from duckduckgo_search import DDGS  # noqa: F401
+            from ddgs import DDGS  # noqa: F401
         except ImportError:
-            logger.warning("duckduckgo_search is not installed — provider disabled")
+            logger.warning("ddgs is not installed — provider disabled")
             self._ok = False
 
     @property
@@ -50,7 +50,8 @@ class DuckDuckGoProvider(SearchProvider):
         if domain:
             query += f" site:{domain}"
 
-        raw_urls = await asyncio.to_thread(self._blocking_search, query, limit + 5)
+        # Request more results to account for filtering drops
+        raw_urls = await asyncio.to_thread(self._blocking_search, query, limit * 2)
         # Filter out non-product URLs
         urls = [u for u in raw_urls if _is_product_url(u)][:limit]
         # Throttle to stay under rate-limit radar
@@ -62,7 +63,7 @@ class DuckDuckGoProvider(SearchProvider):
 
     @staticmethod
     def _blocking_search(query: str, limit: int) -> list[str]:
-        from duckduckgo_search import DDGS
+        from ddgs import DDGS
 
         max_attempts = 3
         backoff = 4.0
@@ -73,7 +74,7 @@ class DuckDuckGoProvider(SearchProvider):
                     results = ddgs.text(
                         query,
                         region="vn-vi",
-                        max_results=min(limit, 15),
+                        max_results=min(limit, 30),
                     )
                 return [r["href"] for r in results if r.get("href")]
 

@@ -223,54 +223,78 @@ class CloakGoogleProvider(SearchProvider):
 
         page = await self._context.new_page()
         try:
-            google_url = (
-                f"https://www.google.com/search?q={_url_encode(query)}"
-                f"&hl=vi&gl=vn&num={min(max(limit, 10), 20)}"
-            )
-            logger.info("CloakGoogle: searching '%s'", keyword)
-
-            await page.goto(
-                google_url,
-                wait_until="domcontentloaded",
-                timeout=TIMEOUTS.navigation_ms,
-            )
-
-            # Wait a moment for any JS to settle
-            await page.wait_for_timeout(TIMEOUTS.js_settle_ms)
-
-            # Check for CAPTCHA / consent page
-            content = await page.content()
-            lower = content[:3000].lower()
-            if "unusual traffic" in lower or "captcha" in lower:
-                self._captcha_strikes += 1
-                cooldown = CAPTCHA_COOLDOWN_S * self._captcha_strikes
-                self._cooldown_until = time.monotonic() + cooldown
-                logger.warning(
-                    "CloakGoogle: CAPTCHA detected (strike %d/%d), "
-                    "cooldown %.0fs, recycling browser",
-                    self._captcha_strikes,
-                    MAX_CAPTCHA_STRIKES,
-                    cooldown,
+            urls: list[str] = []
+            page_size = 10
+            
+            for offset in range(0, limit, page_size):
+                google_url = (
+                    f"https://www.google.com/search?q={_url_encode(query)}"
+                    f"&hl=vi&gl=vn&num={page_size}"
                 )
-                # Recycle browser to get fresh fingerprint
-                await self._close_browser()
-                return []
+                if offset > 0:
+                    google_url += f"&start={offset}"
+                    
+                logger.info("CloakGoogle: searching '%s' (offset=%d)", keyword, offset)
 
-            # Handle Google consent page if it appears
-            try:
-                consent_btn = page.locator(
-                    'button:has-text("Accept"), '
-                    'button:has-text("Đồng ý"), '
-                    'button:has-text("I agree")'
+                await page.goto(
+                    google_url,
+                    wait_until="domcontentloaded",
+                    timeout=TIMEOUTS.navigation_ms,
                 )
-                if await consent_btn.count() > 0:
-                    await consent_btn.first.click()
-                    await page.wait_for_timeout(1000)
-            except Exception:
-                pass
 
-            # Extract URLs from search results
-            urls = await self._parse_serp(page, limit)
+                # Wait a moment for any JS to settle
+                await page.wait_for_timeout(TIMEOUTS.js_settle_ms)
+
+                # Check for CAPTCHA / consent page
+                content = await page.content()
+                lower = content[:3000].lower()
+                if "unusual traffic" in lower or "captcha" in lower:
+                    self._captcha_strikes += 1
+                    cooldown = CAPTCHA_COOLDOWN_S * self._captcha_strikes
+                    self._cooldown_until = time.monotonic() + cooldown
+                    logger.warning(
+                        "CloakGoogle: CAPTCHA detected (strike %d/%d), "
+                        "cooldown %.0fs, recycling browser",
+                        self._captcha_strikes,
+                        MAX_CAPTCHA_STRIKES,
+                        cooldown,
+                    )
+                    # Recycle browser to get fresh fingerprint
+                    await self._close_browser()
+                    return urls
+
+                # Handle Google consent page if it appears
+                try:
+                    consent_btn = page.locator(
+                        'button:has-text("Accept"), '
+                        'button:has-text("Đồng ý"), '
+                        'button:has-text("I agree")'
+                    )
+                    if await consent_btn.count() > 0:
+                        await consent_btn.first.click()
+                        await page.wait_for_timeout(1000)
+                except Exception:
+                    pass
+
+                # Extract URLs from search results
+                new_urls = await self._parse_serp(page, limit - len(urls))
+                urls.extend(new_urls)
+                
+                if not new_urls or len(urls) >= limit:
+                    break
+                    
+                # Short delay between pagination requests
+                if offset + page_size < limit:
+                    await asyncio.sleep(random.uniform(1.5, 3.0))
+
+            # Dedup urls while preserving order
+            unique_urls = []
+            seen = set()
+            for u in urls:
+                if u not in seen:
+                    unique_urls.append(u)
+                    seen.add(u)
+            urls = unique_urls
 
             self._search_count += 1
             logger.info(
@@ -283,7 +307,7 @@ class CloakGoogleProvider(SearchProvider):
             # Human-like randomized delay between searches
             delay = random.uniform(MIN_SEARCH_DELAY_S, MAX_SEARCH_DELAY_S)
             await asyncio.sleep(delay)
-            return urls
+            return urls[:limit]
 
         except Exception:
             logger.exception("CloakGoogle: search failed for '%s'", keyword)

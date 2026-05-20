@@ -25,13 +25,17 @@ from price_crawler.core.constants import (
     PRICE_CONTACT,
     PRICE_DISCONTINUED,
 )
-from price_crawler.extractors.price import clean_price_value, walk_json_ld
+from price_crawler.extractors.price import (
+    _is_name_matching_keyword,
+    clean_price_value,
+    walk_json_ld,
+)
 from price_crawler.extractors.smart_scanner import smart_scan_price
 
 logger = logging.getLogger(__name__)
 
 
-def extract_price_from_html(html: str, *, url: str = "") -> str | None:
+def extract_price_from_html(html: str, *, url: str = "", keyword: str = "") -> str | None:
     """Extract a price from raw HTML using all deterministic methods.
 
     Returns a digit string (e.g. "2750000"), "Liên hệ", "Ngừng KD", or None.
@@ -66,13 +70,19 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
         if validated:
             return validated
 
-    price = _try_primary_product_dom(html, url=url)
+    price = _try_primary_product_dom(html, url=url, keyword=keyword)
     if price:
         validated = _validate_price(price, html, url=url)
         if validated:
             return validated
 
-    price = _try_extruct(html, url=url)
+    price = _try_extruct(html, url=url, keyword=keyword)
+    if price:
+        validated = _validate_price(price, html, url=url)
+        if validated:
+            return validated
+
+    price = _try_manual_json_ld(html, keyword=keyword)
     if price:
         validated = _validate_price(price, html, url=url)
         if validated:
@@ -93,7 +103,7 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
             return validated
 
     # ② trafilatura clean text → smart scan
-    price = _try_trafilatura_scan(html)
+    price = _try_trafilatura_scan(html, keyword=keyword)
     if price:
         validated = _validate_price(price, html, url=url)
         if validated:
@@ -102,7 +112,7 @@ def extract_price_from_html(html: str, *, url: str = "") -> str | None:
     # ③ Full HTML smart scan (original fallback)
     soup = BeautifulSoup(html, "lxml")
     _remove_non_primary_sections(soup)
-    price = smart_scan_price(soup)
+    price = smart_scan_price(soup, keyword=keyword)
     if price:
         logger.info("extract_pipeline: smart-scan (full) → %s", price)
         validated = _validate_price(price, html, url=url)
@@ -126,17 +136,21 @@ _PRIMARY_SCOPE_HINTS = re.compile(
 _NON_PRIMARY_SCOPE_HINTS = re.compile(
     r"related|similar|recommend|suggest|upsell|cross|also|viewed|blog|news"
     r"|comment|review|footer|header|nav|menu|sidebar|banner"
-    r"|tabs?|content-page|title-list-detail|description|specification"
-    r"|combo|comboset|accessory|phu-kien|mua-kem|product-list|list-product"
-    r"|sanpham-box|sanpham_box|carousel|owl|slick|variant|option"
+    r"|\btabs?\b|\btab[-_]|content-page|title-list-detail|\bdesc-tab\b|\bspec-tab\b|\bdescription-tab\b|\btab-description\b"
+    r"|combo|comboset|accessory|phu-kien|mua-kem|vat-tu|vattu|product-list|list-product"
+    r"|pro-list|list-pro|pro-grid|grid-pro"
+    r"|tuy-chon|tuychon|cung-thuong-hieu|cungthuonghieu|cung-loai|cungloai"
+    r"|sanpham-box|sanpham_box|carousel|owl|slick|swiper|variant|option"
     r"|popup|modal|contact|support|hotline|showroom|\bstock\b|warehouse|address"
-    r"|offer|promotion|promo|coupon|gift",
+    r"|offer|promotion|promo|coupon|gift|tuong-tu|tuongtu|lien-quan|lienquan"
+    r"|popular|seen|recent|history|best-seller|bestseller|hot",
     re.IGNORECASE,
 )
 
 _PRODUCT_LIST_IDENTITY_RE = re.compile(
     r"sanpham|product-list|list-product|product-grid|grid-product|category-products"
-    r"|items-variant|content-option|comboset|combo|accessory|phu-kien",
+    r"|pro-list|list-pro|pro-grid|grid-pro"
+    r"|items-variant|content-option|comboset|combo|accessory|phu-kien|vat-tu|vattu",
     re.IGNORECASE,
 )
 
@@ -162,8 +176,7 @@ _PRICE_TEXT_RE = re.compile(r"\d{1,3}(?:[.,]\d{3}){1,2}")
 
 _NON_PRIMARY_TEXT_RE = re.compile(
     r"san\s*pham\s*(lien\s*quan|tuong\s*tu|cung\s*loai|cung\s*phan\s*khuc|cung\s*tam)"
-    r"|uu\s*dai\s*khi\s*mua\s*kem|mua\s*kem|phu\s*kien|combo|chon\s*mua\s*san\s*pham\s*khac"
-    r"|hotline|goi\s*mua|dien\s*thoai|showroom|ho\s*tro|bao\s*hanh",
+    r"|uu\s*dai\s*khi\s*mua\s*kem|mua\s*kem|phu\s*kien|vat\s*tu|combo|chon\s*mua\s*san\s*pham\s*khac",
     re.IGNORECASE,
 )
 
@@ -175,7 +188,7 @@ _RELATED_TEXT_RE = re.compile(
 )
 
 
-def _try_primary_product_dom(html: str, *, url: str = "") -> str | None:
+def _try_primary_product_dom(html: str, *, url: str = "", keyword: str = "") -> str | None:
     """Extract visible price from the primary product-detail area."""
     try:
         soup = BeautifulSoup(html[:500_000], "lxml")
@@ -192,7 +205,7 @@ def _try_primary_product_dom(html: str, *, url: str = "") -> str | None:
             logger.info("extract_pipeline: primary-price-attr -> %s, url=%s", price, url)
             return price
 
-        price = smart_scan_price(scoped)
+        price = smart_scan_price(scoped, keyword=keyword)
         if price:
             if price.isdigit() and int(price) < MIN_CREDIBLE_PRICE:
                 continue
@@ -202,27 +215,67 @@ def _try_primary_product_dom(html: str, *, url: str = "") -> str | None:
     return None
 
 
+def _get_text_head(tag: Tag, limit: int = 500) -> str:
+    parts = []
+    current_len = 0
+    for s in tag.strings:
+        stripped = s.strip()
+        if stripped:
+            parts.append(stripped)
+            current_len += len(stripped) + 1
+            if current_len >= limit:
+                break
+    return " ".join(parts)[:limit]
+
+
 def _remove_non_primary_sections(soup: BeautifulSoup) -> None:
     """Drop sections that often contain related products or page chrome."""
-    for tag in list(soup.find_all(True)):
-        if not isinstance(tag, Tag):
-            continue
-        if _is_non_primary_section(tag):
+    h1_el = soup.find("h1")
+    tags_with_h1 = set()
+    if h1_el:
+        c = h1_el
+        while c:
+            tags_with_h1.add(id(c))
+            c = c.parent
+
+    CONTAINER_TAGS = {"div", "section", "aside", "footer", "header", "nav", "ul", "ol", "table"}
+
+    def remove_dfs(tag: Tag) -> None:
+        if tag.name in CONTAINER_TAGS and _is_non_primary_section(tag, tags_with_h1):
             tag.decompose()
+            return
+
+        children = [c for c in tag.children if isinstance(c, Tag)]
+        for child in children:
+            remove_dfs(child)
+
+    body_el = soup.body or soup.html or soup
+    remove_dfs(body_el)
 
 
-def _is_non_primary_section(tag: Tag) -> bool:
+def _is_non_primary_section(tag: Tag, tags_with_h1: set) -> bool:
     if tag.name in ("html", "body", "main", "[document]"):
         return False
 
+    if id(tag) in tags_with_h1:
+        return False
+
     ident = _tag_identity(tag)
-    text_head = tag.get_text(" ", strip=True)[:500]
+
+    # Protect explicitly marked primary scope blocks from pruning/decomposition
+    if _PRIMARY_SCOPE_HINTS.search(ident) and not _NON_PRIMARY_SCOPE_HINTS.search(ident):
+        return False
+
+    is_hint = bool(_NON_PRIMARY_SCOPE_HINTS.search(ident))
+
+    text_head = _get_text_head(tag, 500)
     normalized_head = _normalize_text(text_head)
-    has_product_title = tag.find("h1") is not None
+
+    has_product_title = id(tag) in tags_with_h1
     has_primary_action = bool(_PRIMARY_ACTION_RE.search(normalized_head))
     has_price_scope = bool(_PRICE_SCOPE_RE.search(normalized_head))
 
-    if _NON_PRIMARY_SCOPE_HINTS.search(ident):
+    if is_hint:
         if has_product_title and has_primary_action and has_price_scope:
             return False
         return True
@@ -237,37 +290,49 @@ def _is_non_primary_section(tag: Tag) -> bool:
                 return False
             return True
 
-    if _looks_like_product_collection(tag, ident, normalized_head):
+    if _looks_like_product_collection(tag, ident, normalized_head, tags_with_h1):
         return True
 
     return False
 
 
-def _looks_like_product_collection(tag: Tag, ident: str, normalized_head: str) -> bool:
-    if tag.find("h1"):
+def _looks_like_product_collection(
+    tag: Tag, ident: str, normalized_head: str, tags_with_h1: set
+) -> bool:
+    if id(tag) in tags_with_h1:
         return False
 
+    # A generic container with no product-list identity should
+    # NEVER be decomposed as a product collection
+    if not _PRODUCT_LIST_IDENTITY_RE.search(ident):
+        return False
+
+    unique_hrefs = set()
     product_links = 0
     price_nodes = 0
     for child in tag.find_all(["a", "h2", "h3", "li", "article", "div"], limit=80):
         if not isinstance(child, Tag):
             continue
-        child_text = child.get_text(" ", strip=True)
-        if child.name == "a" and child.get("href") and len(child_text) >= 8:
-            product_links += 1
+        child_text = _get_text_head(child, 120)
+        if child.name == "a" and child.get("href"):
+            href = child.get("href")
+            if href and len(href) > 5:
+                base_href = href.split("?")[0].split("#")[0]
+                unique_hrefs.add(base_href)
         elif child.name in ("h2", "h3") and len(child_text) >= 8:
             product_links += 1
-        if _PRICE_TEXT_RE.search(child_text[:120]):
+        if _PRICE_TEXT_RE.search(child_text):
             price_nodes += 1
 
-    if product_links >= 2 and price_nodes >= 1:
+    # Must contain at least 2 unique product links and at least 2 prices to be a collection
+    if (
+        len(unique_hrefs) >= 2
+        and price_nodes >= 2
+        and not _PRIMARY_ACTION_RE.search(normalized_head)
+    ):
         return True
 
-    return bool(
-        _PRODUCT_LIST_IDENTITY_RE.search(ident)
-        and product_links >= 2
-        and not _PRIMARY_ACTION_RE.search(normalized_head)
-    )
+    return False
 
 
 def _primary_scope_candidates(soup: BeautifulSoup) -> list[tuple[int, Tag]]:
@@ -345,7 +410,14 @@ def _tag_identity(tag: Tag) -> str:
     classes = tag.get("class") or []
     if not isinstance(classes, list):
         classes = [str(classes)]
-    return " ".join([tag.name or "", str(tag.get("id") or ""), *[str(c) for c in classes]])
+    return " ".join(
+        [
+            tag.name or "",
+            str(tag.get("id") or ""),
+            str(tag.get("name") or ""),
+            *[str(c) for c in classes],
+        ]
+    )
 
 
 # ------------------------------------------------------------------
@@ -396,7 +468,9 @@ _PRIMARY_PRICE_ATTR_HINTS_RE = re.compile(
 
 _NON_PRICE_ATTR_HINTS_RE = re.compile(
     r"old|regular|real|saved|amount|discount|percent|coupon|gift|promo"
-    r"|phone|hotline|contact|popup|modal|related|similar|suggest|carousel|owl|slide",
+    r"|phone|hotline|contact|popup|modal|related|similar|suggest|carousel|owl|slide"
+    r"|line_id|lineid|variant_id|variantid|product_id|productid|item_id|itemid|sku_id|skuid|option_id|optionid"
+    r"|hidden_price|qty|quantity",
     re.IGNORECASE,
 )
 
@@ -438,15 +512,12 @@ def _is_contact_price(html: str) -> bool:
     ):
         return False
 
-    if _has_primary_numeric_price(html[:scan_limit]):
-        return False
-
     # Strategy 1: DOM-based — parse HTML and check price-class elements
     # for contact text.  This is the most reliable approach.
     try:
         soup = BeautifulSoup(html[:scan_limit], "lxml")
         _price_class_re = re.compile(
-            r"price|gia|giá|group-price|main-price|pro-price|box-price",
+            r"price|gia|giá|group-price|main-price|pro-price|box-price|status|tinh-trang|tinhtrang|avail",
             re.IGNORECASE,
         )
         for tag in soup.find_all(
@@ -479,6 +550,8 @@ def _is_contact_price(html: str) -> bool:
                         continue
                     if _PRICE_SCOPE_RE.search(normalized_tag_text):
                         return True
+                    if any(phrase in tag_text for phrase in ("liên hệ", "lien he")):
+                        return True
     except Exception:
         pass  # fallback to text-based below
 
@@ -496,7 +569,18 @@ def _is_contact_price(html: str) -> bool:
         if phrase in lower:
             return True
 
+    # Strategy 3: Text-based fallback — visible "Giá: Liên hệ" patterns
+    # that are not inside a price-class element (e.g. huyhoang.vn)
+    _contact_text_re = re.compile(
+        r"\b(?:gia|price|tinh\s*trang)\s*:?\s*"
+        r"(?:lien\s*he|lh|goi|call|contact)\b",
+        re.IGNORECASE,
+    )
+    if _contact_text_re.search(normalized_lower):
+        return True
+
     return False
+
 
 
 def _has_primary_numeric_price(html: str) -> bool:
@@ -575,10 +659,67 @@ def _try_explicit_price_dom(html: str, *, url: str = "") -> str | None:
 
 
 def _try_explicit_data_price_regex(html: str) -> str | None:
-    for match in _EXPLICIT_DATA_PRICE_TAG_RE.finditer(html[:500_000]):
-        parsed = clean_price_value(match.group("price"))
+    """Safe, fast segment scanner for explicit data-price attributes."""
+    if "data-price" not in html:
+        return None
+    # Use a simpler, non-backtracking regex search inside tag boundaries
+    for match in re.finditer(r'data-price\s*=\s*[\'"](\d{5,12})(?:\.0+)?[\'"]', html[:150_000]):
+        parsed = clean_price_value(match.group(1))
         if parsed and parsed.isdigit() and int(parsed) >= MIN_CREDIBLE_PRICE:
-            return parsed
+            # Locate the containing tag boundaries
+            tag_start = html.rfind("<", 0, match.start())
+            tag_end = html.find(">", match.end())
+            if (
+                tag_start != -1
+                and tag_end != -1
+                and tag_start < match.start()
+                and tag_end >= match.end()
+            ):
+                tag_content = html[tag_start : tag_end + 1].lower()
+
+                # Exclude if it's a combo, accessory, or option tag
+                if any(
+                    k in tag_content
+                    for k in (
+                        "combo",
+                        "kem",
+                        "kèm",
+                        "accessory",
+                        "phukien",
+                        "option",
+                        "variant",
+                        "related",
+                        "lien-quan",
+                        "lienquan",
+                        "suggest",
+                        "buy-with",
+                        "mua-kem",
+                        "muakem",
+                        "cung-loai",
+                        "cungloai",
+                        "owl-item",
+                        "carousel-item",
+                        "slide-item",
+                        "product-item",
+                        "item-option",
+                        "gift",
+                        "quà",
+                        "vat-tu",
+                        "vattu",
+                        "vật tư",
+                        "vậttư",
+                    )
+                ):
+                    continue
+
+                # Verify if class/tag contains a price keyword around the match
+                start_idx = max(0, match.start() - 300)
+                end_idx = min(len(html), match.end() + 300)
+                snippet = html[start_idx:end_idx].lower()
+                if any(
+                    k in snippet for k in ("price", "gia", "giá", "final", "total", "total-price")
+                ):
+                    return parsed
     return None
 
 
@@ -652,6 +793,35 @@ def _is_hidden_node(tag: Tag) -> bool:
 # ------------------------------------------------------------------
 
 
+def _is_price_visible(price: str, html: str) -> bool:
+    """Return True if the price value is visible in the page text."""
+    if not price or not price.isdigit():
+        return False
+
+    val = int(price)
+    formats = [
+        price,
+        f"{val:,}".replace(",", "."),  # 6.790.000
+        f"{val:,}",  # 6,790,000
+    ]
+
+    try:
+        soup = BeautifulSoup(html[:500_000], "lxml")
+        for tag in soup(["script", "style", "meta", "link"]):
+            tag.decompose()
+        visible_text = soup.get_text(" ", strip=True)
+    except Exception:
+        visible_text = html
+
+    normalized_text = _normalize_text(visible_text)
+
+    for fmt in formats:
+        if fmt in visible_text or fmt in normalized_text:
+            return True
+
+    return False
+
+
 def _validate_price(price: str, html: str, *, url: str = "") -> str | None:
     """Validate an extracted price value.
 
@@ -663,6 +833,13 @@ def _validate_price(price: str, html: str, *, url: str = "") -> str | None:
     if not price or not price.isdigit():
         logger.info("PIPELINE_VALIDATE_ACCEPT_NON_NUMERIC url=%s price=%s", url, price)
         return price
+
+    if _is_contact_price(html) and not _is_price_visible(price, html):
+        logger.info("extract_pipeline: visible contact-price overrides %s, url=%s", price, url)
+        logger.info("PIPELINE_VALIDATE_CONTACT_OVERRIDE url=%s price=%s", url, price)
+        from price_crawler.core.constants import PRICE_CONTACT
+
+        return PRICE_CONTACT
 
     value = int(price)
 
@@ -681,11 +858,6 @@ def _validate_price(price: str, html: str, *, url: str = "") -> str | None:
             MIN_CREDIBLE_PRICE,
         )
         return None
-
-    if _is_contact_price(html):
-        logger.info("extract_pipeline: visible contact-price overrides %s, url=%s", price, url)
-        logger.info("PIPELINE_VALIDATE_CONTACT_OVERRIDE url=%s price=%s", url, price)
-        return PRICE_CONTACT
 
     logger.info("PIPELINE_VALIDATE_ACCEPT url=%s price=%s", url, price)
     return price
@@ -741,7 +913,20 @@ def _is_discontinued(html: str) -> bool:
 # ------------------------------------------------------------------
 
 
-def _try_extruct(html: str, *, url: str = "") -> str | None:
+def _get_schema_item_name(item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return None
+    name = item.get("name")
+    if not name:
+        props = item.get("properties", {})
+        if isinstance(props, dict):
+            name = props.get("name")
+    if isinstance(name, list):
+        name = name[0] if name else None
+    return str(name) if name else None
+
+
+def _try_extruct(html: str, *, url: str = "", keyword: str = "") -> str | None:
     """Extract price from JSON-LD, Microdata, or OpenGraph via extruct."""
     try:
         import extruct
@@ -762,14 +947,14 @@ def _try_extruct(html: str, *, url: str = "") -> str | None:
 
     # JSON-LD — most reliable
     for item in data.get("json-ld", []):
-        price = _extract_from_schema_item(item)
+        price = _extract_from_schema_item(item, keyword=keyword)
         if price:
             logger.info("extract_pipeline: extruct/json-ld → %s", price)
             return price
 
     # Microdata
     for item in data.get("microdata", []):
-        price = _extract_from_schema_item(item)
+        price = _extract_from_schema_item(item, keyword=keyword)
         if price:
             logger.info("extract_pipeline: extruct/microdata → %s", price)
             return price
@@ -790,13 +975,44 @@ def _try_extruct(html: str, *, url: str = "") -> str | None:
     return None
 
 
-def _extract_from_schema_item(item: Any) -> str | None:
+def _try_manual_json_ld(html: str, *, keyword: str = "") -> str | None:
+    """Manual JSON-LD parsing fallback when extruct is not installed or fails."""
+    try:
+        soup = BeautifulSoup(html[:500_000], "lxml")
+        scripts = []
+        for tag in soup.find_all("script", type="application/ld+json"):
+            text = tag.get_text()
+            if text:
+                scripts.append(text)
+        if scripts:
+            from price_crawler.extractors.price import extract_price_from_json_ld
+
+            return extract_price_from_json_ld(scripts, keyword=keyword)
+    except Exception:
+        logger.debug("Manual JSON-LD parsing failed", exc_info=True)
+    return None
+
+
+def _extract_from_schema_item(item: Any, keyword: str = "") -> str | None:
     """Recursively extract price from a Schema.org item dict."""
     if not isinstance(item, dict):
         return None
 
+    # If this is a Product node, verify name matches keyword
+    node_type = str(item.get("@type") or item.get("type") or "").casefold()
+    if "product" in node_type:
+        name = _get_schema_item_name(item)
+        if name and keyword and not _is_name_matching_keyword(name, keyword):
+            logger.debug(
+                "_extract_from_schema_item: skipping product with non-matching "
+                "name=%s for keyword=%s",
+                name,
+                keyword,
+            )
+            return None
+
     # Use existing walk_json_ld which handles Product/Offer/AggregateOffer
-    price = walk_json_ld(item)
+    price = walk_json_ld(item, keyword=keyword)
     if price:
         return price
 
@@ -815,7 +1031,7 @@ def _extract_from_schema_item(item: Any) -> str | None:
         offers = props.get("offers", [])
         if isinstance(offers, list):
             for offer in offers:
-                price = _extract_from_schema_item(offer)
+                price = _extract_from_schema_item(offer, keyword=keyword)
                 if price:
                     return price
 
@@ -898,7 +1114,7 @@ def _try_tracking_data(html: str, *, url: str = "") -> str | None:
 # ------------------------------------------------------------------
 
 
-def _try_trafilatura_scan(html: str) -> str | None:
+def _try_trafilatura_scan(html: str, *, keyword: str = "") -> str | None:
     """Clean HTML with trafilatura, then smart-scan the result."""
     try:
         import trafilatura
@@ -925,7 +1141,7 @@ def _try_trafilatura_scan(html: str) -> str | None:
     # Wrap cleaned text in minimal HTML for BeautifulSoup
     wrapped = f"<div>{clean}</div>"
     soup = BeautifulSoup(wrapped, "lxml")
-    price = smart_scan_price(soup)
+    price = smart_scan_price(soup, keyword=keyword)
     if price:
         logger.info("extract_pipeline: trafilatura+scan → %s", price)
         return price

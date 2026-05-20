@@ -7,6 +7,7 @@ import logging
 
 import httpx
 
+from price_crawler.core.constants import TIMEOUTS
 from price_crawler.search.base import QuotaExhaustedError, SearchProvider
 from price_crawler.search.domain_filter import is_product_url as _is_product_url
 
@@ -100,7 +101,7 @@ class TavilyProvider(SearchProvider):
                 body["include_domains"] = [domain]
 
             try:
-                async with httpx.AsyncClient(timeout=20) as client:
+                async with httpx.AsyncClient(timeout=TIMEOUTS.http_client_s) as client:
                     resp = await client.post(TAVILY_API_URL, json=body)
 
                 if resp.status_code in _QUOTA_STATUS_CODES:
@@ -150,7 +151,7 @@ class TavilyProvider(SearchProvider):
               "used": 120, "limit": 1000, "remaining": 880}, ...]
         """
         results = []
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=TIMEOUTS.http_client_s) as client:
             for idx, key in enumerate(self._keys):
                 hint = key[:8] + "..." + key[-3:] if len(key) > 12 else key
                 try:

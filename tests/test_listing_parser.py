@@ -49,12 +49,15 @@ def test_keeps_product_urls():
 
 
 def test_skips_non_product_paths():
-    """Blog, category, search pages should be excluded."""
+    """Blog, category, search, and tag pages should be excluded."""
     html = _make_html(
         [
             ("/blog/tu-van-11/may-in-7640dw-499", "Tư vấn máy in 7640DW"),
             ("/may-in-brother-dcp-b7640dw", "Máy in Brother DCP-B7640DW"),
             ("/tim-kiem?q=7640dw", "Tìm kiếm 7640DW"),
+            ("/tu-khoa/canon-mf-7640dw-gia-re", "Tag 7640DW"),
+            ("/tu-khoa-san-pham/7640dw", "Product Tag 7640DW"),
+            ("/tags/7640dw", "Tags 7640DW"),
         ]
     )
     results = extract_product_links(

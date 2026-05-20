@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 PRICE_RE = re.compile(
     r"""
     (?:
-        (?:giá|price|sale|khuyến\s*mãi|₫|đ|vnd|vnđ)\s*[:\-]?\s*
+        (?:giá\s*ưu\s*đãi|giá\s*khuyến\s*mãi|giá|price|sale|khuyến\s*mãi|ưu\s*đãi|₫|đ|vnd|vnđ)\s*[:\-]?\s*
     )?
     (
         \d{1,3}(?:[.,]\d{3}){1,2}
@@ -39,19 +39,21 @@ PRICE_RE = re.compile(
 
 _TEXT_PHONE_CONTEXT_RE = re.compile(
     r"hotline|tong\s*dai|lien\s*he|tu\s*van|dien\s*thoai|phone|tel|call"
-    r"|goi\s*mua|nhan\s*phim|showroom|ho\s*tro|bao\s*hanh|fax"
+    r"|goi\s*mua|nhan\s*phim|showroom|ho\s*tro|fax"
     r"|(?:\b(?:1800|1900)[.\s-]?\d{3,})",
     re.IGNORECASE,
 )
 
 _TEXT_DISCOUNT_CONTEXT_RE = re.compile(
     r"\b(giam|voucher|coupon|qua\s*tang|tang\s*ngay|hoan\s*tien|qr|mua\s*kem"
-    r"|phan\s*mem|may\s*huy|bo\s*luu\s*dien|ups|uu\s*dai)\b",
+    r"|phan\s*mem|may\s*huy|bo\s*luu\s*dien|ups|uu\s*dai(?!\s*:?\s*\d))\b",
     re.IGNORECASE,
 )
 
 _TEXT_PRICE_LABEL_RE = re.compile(
-    r"\bgia\s*(ban|khuyen|online|sale|tot|dac\s*biet)?\b|price|sale\s*price",
+    r"\bgia\s*(ban|khuyen|khuyen\s*mai|online|sale|tot|dac\s*biet|uu\s*dai)?\b"
+    r"|\b(?:khuyen\s*mai|uu\s*dai)(?=\s*:?\s*\d)"
+    r"|price|sale\s*price",
     re.IGNORECASE,
 )
 
@@ -139,10 +141,99 @@ def clean_price_value(value: Any) -> str | None:
     return None
 
 
-def walk_json_ld(obj: Any) -> str | None:
+def _normalize_text(text: str) -> str:
+    try:
+        text = text.encode("latin1").decode("utf-8")
+    except UnicodeError:
+        pass
+    decomposed = unicodedata.normalize("NFD", text)
+    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    ascii_text = ascii_text.replace("\u0111", "d").replace("\u0110", "D")
+    return re.sub(r"\s+", " ", ascii_text).casefold()
+
+
+def _is_name_matching_keyword(name: str, keyword: str) -> bool:
+    if not keyword or not name:
+        return True
+
+    # Normalize name and keyword
+    name_norm = _normalize_text(name)
+    keyword_norm = _normalize_text(keyword)
+
+    # 1. Accessory check:
+    # Common Vietnamese and English accessory / consumable / component keywords
+    accessory_words = {
+        "muc",
+        "toner",
+        "cartridge",
+        "drum",
+        "trong",
+        "say",
+        "fuser",
+        "ru lo",
+        "rulo",
+        "bao lua",
+        "baolua",
+        "qua lo",
+        "qualo",
+        "khay",
+        "tray",
+        "cap",
+        "cable",
+        "day",
+        "nguon",
+        "power",
+        "main",
+        "card",
+        "board",
+        "chip",
+        "hop muc",
+        "hopmuc",
+        "linh kien",
+        "linhkien",
+        "phu kien",
+        "phukien",
+        "vat tu",
+        "vattu",
+        "hop",
+    }
+
+    # If the user keyword does not mention any accessory word,
+    # but the scraped product name does, then it's a mismatched accessory!
+    has_accessory_in_keyword = any(w in keyword_norm for w in accessory_words)
+    has_accessory_in_name = any(w in name_norm for w in accessory_words)
+
+    if has_accessory_in_name and not has_accessory_in_keyword:
+        name_words = set(re.findall(r"\b\w+\b", name_norm))
+        if any(aw in name_words for aw in accessory_words):
+            logger.debug(
+                "_is_name_matching_keyword: rejecting name '%s' as accessory for keyword '%s'",
+                name,
+                keyword,
+            )
+            return False
+
+    # 2. Model number check:
+    # Extract model-like tokens (alphanumeric with digits) from keyword
+    # e.g., "m404dn", "lbp2900", "t800w"
+    model_tokens = re.findall(r"\b[a-z]*\d+[a-z]*\b", keyword_norm)
+    if not model_tokens:
+        # Fallback: check if any significant word from keyword is in name
+        skip_words = {"may", "in", "gia", "hp", "canon", "brother", "epson"}
+        keyword_words = [w for w in re.findall(r"\b\w{3,}\b", keyword_norm) if w not in skip_words]
+        if not keyword_words:
+            return True
+        return any(w in name_norm for w in keyword_words)
+
+    # If there are model tokens in keyword, at least one MUST be in the name
+    name_words_full = set(re.findall(r"\b\w+\b", name_norm))
+    return any(m in name_words_full or m in name_norm for m in model_tokens)
+
+
+def walk_json_ld(obj: Any, keyword: str = "") -> str | None:
     if isinstance(obj, list):
         for item in obj:
-            found = walk_json_ld(item)
+            found = walk_json_ld(item, keyword=keyword)
             if found:
                 return found
         return None
@@ -150,13 +241,39 @@ def walk_json_ld(obj: Any) -> str | None:
     if not isinstance(obj, dict):
         return None
 
-    node_type = obj.get("@type")
+    node_type = obj.get("@type") or obj.get("type")
     if isinstance(node_type, list):
         types = {str(item).casefold() for item in node_type}
     else:
         types = {str(node_type).casefold()}
 
-    if types.intersection({"product", "offer", "aggregateoffer"}):
+    if types.intersection(
+        {
+            "product",
+            "offer",
+            "aggregateoffer",
+            "http://schema.org/product",
+            "http://schema.org/offer",
+            "http://schema.org/aggregateoffer",
+        }
+    ):
+        # Skip if name does not match keyword
+        name = obj.get("name")
+        if not name:
+            props = obj.get("properties", {})
+            if isinstance(props, dict):
+                name = props.get("name")
+        if isinstance(name, list):
+            name = name[0] if name else None
+
+        if name and keyword and not _is_name_matching_keyword(str(name), keyword):
+            logger.debug(
+                "walk_json_ld: skipping product with non-matching name=%s for keyword=%s",
+                name,
+                keyword,
+            )
+            return None
+
         # Skip non-VND currencies (USD, EUR, etc.)
         currency = str(obj.get("priceCurrency", "")).upper()
         if currency and currency not in ("VND", ""):
@@ -171,23 +288,23 @@ def walk_json_ld(obj: Any) -> str | None:
             if price:
                 return price
 
-        offer_price = walk_json_ld(obj.get("offers"))
+        offer_price = walk_json_ld(obj.get("offers"), keyword=keyword)
         if offer_price:
             return offer_price
 
-    graph_price = walk_json_ld(obj.get("@graph"))
+    graph_price = walk_json_ld(obj.get("@graph"), keyword=keyword)
     if graph_price:
         return graph_price
 
     for value in obj.values():
-        found = walk_json_ld(value)
+        found = walk_json_ld(value, keyword=keyword)
         if found:
             return found
 
     return None
 
 
-def extract_price_from_json_ld(script_texts: list[str]) -> str | None:
+def extract_price_from_json_ld(script_texts: list[str], keyword: str = "") -> str | None:
     for script in script_texts:
         text = script.strip()
         if not text:
@@ -196,7 +313,7 @@ def extract_price_from_json_ld(script_texts: list[str]) -> str | None:
             data = json.loads(text)
         except json.JSONDecodeError:
             continue
-        price = walk_json_ld(data)
+        price = walk_json_ld(data, keyword=keyword)
         if price:
             return price
     return None
@@ -255,13 +372,14 @@ def _normalize_context(text: str) -> str:
     return re.sub(r"\s+", " ", ascii_text).casefold()
 
 
-async def extract_price(page, url: str) -> str:
+async def extract_price(page, url: str, timeout_s: float | None = None, keyword: str = "") -> str:
+    nav_timeout = int(timeout_s * 1000) if timeout_s else TIMEOUTS.navigation_ms
     try:
         logger.info("Navigating product page. url=%s", url)
         response = await page.goto(
             url,
             wait_until="domcontentloaded",
-            timeout=TIMEOUTS.navigation_ms,
+            timeout=nav_timeout,
         )
 
         # Check HTTP status — abort on 4xx/5xx error pages
@@ -290,7 +408,7 @@ async def extract_price(page, url: str) -> str:
         # Use unified extraction pipeline on rendered HTML
         from price_crawler.extractors.pipeline import extract_price_from_html
 
-        price = extract_price_from_html(html, url=url)
+        price = extract_price_from_html(html, url=url, keyword=keyword)
         if price:
             logger.info("Price found via pipeline. url=%s price=%s", url, price)
             return price

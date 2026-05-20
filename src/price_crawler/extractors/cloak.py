@@ -120,7 +120,7 @@ class DomainPage:
             logger.exception("DomainPage: listing fetch failed for %s", url)
             return None
 
-    async def extract_price(self, url: str) -> str | None:
+    async def extract_price(self, url: str, keyword: str = "") -> str | None:
         """Navigate to product URL and extract price.
 
         Lighter wait than listing pages since product pages are
@@ -131,7 +131,7 @@ class DomainPage:
             response = await self._page.goto(
                 url,
                 wait_until="domcontentloaded",
-                timeout=25_000,
+                timeout=TIMEOUTS.navigation_ms,
             )
 
             # Check HTTP status — abort on 4xx/5xx
@@ -161,7 +161,7 @@ class DomainPage:
                 logger.info("DomainPage: soft-404 at %s", url)
                 return None
 
-            price = extract_price_from_html(html, url=url)
+            price = extract_price_from_html(html, url=url, keyword=keyword)
             if price:
                 logger.info("DomainPage: price=%s url=%s", price, url)
             else:
@@ -241,7 +241,9 @@ class CloakExtractor:
     # Single-shot methods (kept for backward compatibility / fallback)
     # ------------------------------------------------------------------
 
-    async def extract_price(self, url: str) -> str | None:
+    async def extract_price(
+        self, url: str, timeout_s: float | None = None, keyword: str = ""
+    ) -> str | None:
         """Fetch URL with stealth browser and extract price.
 
         Returns price string or None on failure.
@@ -250,7 +252,7 @@ class CloakExtractor:
             return None
 
         async with self._lock:
-            return await self._do_extract(url)
+            return await self._do_extract(url, timeout_s=timeout_s, keyword=keyword)
 
     async def fetch_html(self, url: str) -> str | None:
         """Fetch URL with stealth browser and return rendered HTML.
@@ -323,18 +325,21 @@ class CloakExtractor:
     # Single-shot internals
     # ------------------------------------------------------------------
 
-    async def _do_extract(self, url: str) -> str | None:
+    async def _do_extract(
+        self, url: str, timeout_s: float | None = None, keyword: str = ""
+    ) -> str | None:
         """Fetch a single URL and extract the price."""
         await self._ensure_browser()
         assert self._context is not None
 
+        nav_timeout = int(timeout_s * 1000) if timeout_s else TIMEOUTS.navigation_ms
         page = await self._context.new_page()
         try:
             logger.info("CloakExtractor: fetching %s", url)
             response = await page.goto(
                 url,
                 wait_until="domcontentloaded",
-                timeout=25_000,
+                timeout=nav_timeout,
             )
 
             if response and response.status in _ERROR_STATUS_CODES:
@@ -364,7 +369,7 @@ class CloakExtractor:
                 return None
 
             # Run extraction pipeline on the rendered HTML
-            price = extract_price_from_html(html, url=url)
+            price = extract_price_from_html(html, url=url, keyword=keyword)
             if price:
                 logger.info("CloakExtractor: price=%s url=%s", price, url)
             else:
@@ -391,7 +396,7 @@ class CloakExtractor:
             response = await page.goto(
                 url,
                 wait_until="domcontentloaded",
-                timeout=25_000,
+                timeout=TIMEOUTS.navigation_ms,
             )
 
             if response and response.status in _ERROR_STATUS_CODES:

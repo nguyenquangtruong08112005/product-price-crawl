@@ -163,3 +163,70 @@ def test_smart_scan_prefers_lower_price_in_discount_cluster():
     """
 
     assert smart_scan_price(_make_soup(html)) == "8650000"
+
+
+def test_smart_scan_ignores_views_count():
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in HP LaserJet M211d</h1>
+        <div class="views-count">Lượt xem: 69.152</div>
+        <div class="price-box">Giá: 2.990.000 VNĐ</div>
+      </div>
+    </body></html>
+    """
+    assert smart_scan_price(_make_soup(html)) == "2990000"
+
+
+def test_smart_scan_supports_gia_uu_dai_and_uu_dai():
+    # 1. Test "Giá ưu đãi" label
+    html_1 = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in HP LaserJet M211d</h1>
+        <div class="old-price">Giá gốc: 3.500.000đ</div>
+        <div class="special-price">Giá ưu đãi: 2.990.000đ</div>
+      </div>
+    </body></html>
+    """
+    assert smart_scan_price(_make_soup(html_1)) == "2990000"
+
+    # 2. Test "Ưu đãi" label followed by a number
+    html_2 = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in HP LaserJet M211d</h1>
+        <div class="regular-price">Giá bán: 3.500.000đ</div>
+        <div class="promo-price">Ưu đãi: 2.890.000đ</div>
+      </div>
+    </body></html>
+    """
+    assert smart_scan_price(_make_soup(html_2)) == "2890000"
+
+    # 3. Test "Ưu đãi" in discount context (should ignore coupon value)
+    html_3 = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in HP LaserJet M211d</h1>
+        <div class="current-price">3.200.000đ</div>
+        <div class="voucher">Ưu đãi: Tặng ngay 200.000 VND khi thanh toán QR</div>
+      </div>
+    </body></html>
+    """
+    assert smart_scan_price(_make_soup(html_3)) == "3200000"
+
+
+def test_smart_scan_ignores_a4_model_conflict_on_printers():
+    html = """
+    <html><body>
+      <div class="product-description-block">
+        <h1>Brother MFC-B7810DW</h1>
+        <p>Dòng máy in A4 đa chức năng, in 2 mặt tự động.</p>
+        <div class="product-price">VND 7.070.000</div>
+      </div>
+    </body></html>
+    """
+    assert smart_scan_price(_make_soup(html), keyword="Brother MFC-B7810DW") == "7070000"
+
+
+

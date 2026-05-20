@@ -230,3 +230,176 @@ def test_pipeline_does_not_let_phone_contact_override_structured_price():
     """
 
     assert extract_price_from_html(html) == "6289000"
+
+
+def test_pipeline_rejects_line_id_attributes_before_price():
+    html = """
+    <html><body>
+      <main>
+        <h1>May in Laser Canon LBP2900</h1>
+        <input type="hidden" name="P3_PRICE_LINE_ID" id="P3_PRICE_LINE_ID" value="3256866">
+        <input type="hidden" name="P3_PRICE" id="P3_PRICE" value="4290000">
+      </main>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "4290000"
+
+
+def test_pipeline_rejects_page_yields_and_resolves_contact_prices():
+    # Test yield rejection
+    html_yield = """
+    <html><body>
+      <div class="product-detail">
+        <h1>May in Canon LBP6230dw</h1>
+        <div class="specs">
+          <p>Cong suat in: 50.000 trang/thang</p>
+        </div>
+        <div class="price-box">
+          <span class="price">7.090.000đ</span>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html_yield) == "7090000"
+
+    # Test contact price extraction (no numeric price, status says Liên hệ)
+    html_contact = """
+    <html><body>
+      <div class="product-detail">
+        <h1>May in HP LaserJet Pro M501dn</h1>
+        <div class="status-box">
+          <span class="status">Tinh trang: Liên hệ</span>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html_contact) == "Liên hệ"
+
+
+def test_pipeline_prefers_sale_price_over_savings_amount_dienmaytonghop():
+    """dienmaytonghop.com.vn: two-column layout with labels in col-1 and values
+    in col-2.  Flattened text puts "Tiết kiệm:" far from the actual savings
+    amount (1.500.000₫).  The pipeline must return the sale price 11.500.000₫,
+    NOT the savings amount."""
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy ép nhựa BOSSER 330R</h1>
+        <div class="pm-box">
+          <div class="pm-col col-1">
+            <div class="line-1"><b>Giá khuyến mãi:</b></div>
+            <div class="line-2 detail">Giá thường:</div>
+            <div class="line-2 detail">Tiết kiệm:</div>
+          </div>
+          <div class="pm-col col-2">
+            <div class="line-1">
+              <strong class="price"><span>11.500.000 ₫</span></strong>
+            </div>
+            <div class="old-price line-2"><span>13.000.000 ₫</span></div>
+            <div class="line-2"><span>1.500.000 ₫</span></div>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "11500000"
+
+
+def test_pipeline_prunes_gh_pro_list_related_products():
+    """dienmaytonghop.com.vn: related product grid in gh-pro-list must be
+    pruned so its prices don't leak into the main product extraction."""
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy ép nhựa BOSSER 330R</h1>
+        <div class="price-box">
+          <strong class="price">11.500.000 ₫</strong>
+        </div>
+      </div>
+      <div class="gh-pro-list">
+        <div class="item">
+          <h3><a href="/may-khac.html">Máy khác</a></h3>
+          <div class="price-box">
+            <strong class="price">450.000 ₫</strong>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "11500000"
+
+
+def test_pipeline_prunes_tuy_chon_option_list_returns_contact():
+    """dinhvangcomputer.vn: when the main product has no numeric price (Liên hệ),
+    option lists in tuy-chon-san-pham containers must be pruned so their prices
+    don't get extracted instead."""
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in Canon LBP 6230dn</h1>
+        <div class="price-box">
+          <span class="price">Giá: Liên hệ</span>
+        </div>
+      </div>
+      <ul class="tuy-chon-san-pham">
+        <li class="san-pham-list">
+          <a><span class="config-price"><div class="detail-n-price">4.100.000đ</div></span></a>
+        </li>
+        <li class="san-pham-list">
+          <a><span class="config-price"><div class="detail-n-price">5.200.000đ</div></span></a>
+        </li>
+      </ul>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "Liên hệ"
+
+
+def test_pipeline_prunes_swiper_carousel_related_products():
+    """thietbivip.com: related product swiper carousel must be pruned
+    so its prices don't beat the main product price."""
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in Canon MF 631cn</h1>
+        <div class="price-wrapper">
+          <div class="price-detail">
+            <span class="real-price ml-10">15,730,000 ₫</span>
+          </div>
+        </div>
+      </div>
+      <div class="swiper-container list-inline-swiper-max-4">
+        <div class="swiper-wrapper">
+          <div class="swiper-slide p-item">
+            <div class="p-price">
+              <span class="p-current-price">15,500,000 ₫</span>
+            </div>
+          </div>
+          <div class="swiper-slide p-item">
+            <div class="p-price">
+              <span class="p-current-price">12,000,000 ₫</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "15730000"
+
+
+def test_pipeline_rejects_hidden_price_accessory_inputs():
+    """huyhoang.vn: hidden_price inputs for accessory combos must be
+    excluded by _NON_PRICE_ATTR_HINTS_RE, and text-based contact detection
+    must catch 'Giá: Liên hệ' patterns."""
+    html = """
+    <html><body>
+      <div class="product-detail">
+        <h1>Máy in Canon MF451dw</h1>
+        <div class="price-box">
+          <span class="price">Giá: Liên hệ</span>
+        </div>
+        <input type="hidden" name="hidden_price" value="1500000">
+        <input type="hidden" name="hidden_price" value="2300000">
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "Liên hệ"

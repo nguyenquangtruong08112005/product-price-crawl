@@ -98,7 +98,8 @@ _NEGATIVE_HINTS = frozenset(
 )
 
 _SALE_LABEL_RE = re.compile(
-    r"gia\s*(khuyen\s*mai|uu\s*dai|sale|dac\s*biet|tot)",
+    r"\bgia\s*(?:khuyen\s*mai|uu\s*dai|sale|dac\s*biet|tot)\b"
+    r"|\b(?:khuyen\s*mai|uu\s*dai)(?=\s*:?\s*\d)",
     re.IGNORECASE,
 )
 
@@ -114,26 +115,57 @@ _OLD_LABEL_RE = re.compile(
 
 _DISCOUNT_AMOUNT_LABEL_RE = re.compile(
     r"giam|tiet\s*kiem|voucher|coupon|qua\s*tang|tang\s*ngay|hoan\s*tien"
-    r"|khuyen\s*mai(?!\s*:?\s*\d)",
+    r"|khuyen\s*mai(?!\s*:?\s*\d)|uu\s*dai(?!\s*:?\s*\d)",
+    re.IGNORECASE,
+)
+
+_SPEC_TEXT_CLEANUP_RE = re.compile(
+    r"\b\d+\s*(?:y|th|gb|g|mb|tb|d|v|in|tr|percent|%|đ|vnd|vnđ|am|pm|month|thang|tháng|nam|năm|year|ip|ah|mah|w|hz|khz|mhz|ghz|sheet|trang|anh|ảnh|phut|phút|ppm|ipm|s|min|page|tờ|to|t|ml|dpi|x|kb|mb/s|gb/s)\b",
     re.IGNORECASE,
 )
 
 _PHONE_LABEL_RE = re.compile(
     r"hotline|tong\s*dai|lien\s*he|tu\s*van|dien\s*thoai|phone|tel|call"
-    r"|goi\s*mua|goi\s*hang|nhan\s*phim|showroom|ho\s*tro|bao\s*hanh|fax",
+    r"|goi\s*mua|goi\s*hang|nhan\s*phim|showroom|ho\s*tro|fax",
     re.IGNORECASE,
 )
 
 _PHONE_NUMBER_CONTEXT_RE = re.compile(
-    r"(?:\b(?:1800|1900)[.\s-]?\d{3,}|\b0(?:2[48]|3|5|7|8|9)\d[.\s-]?\d)",
+    r"(?:\b(?:1800|1900)[.\s-]?\d{3,}|(?<![.\d,])0(?:2[48]|3|5|7|8|9)\d[.\s-]?\d)",
     re.IGNORECASE,
 )
 
+
 _DISCOUNT_ONLY_CONTEXT_RE = re.compile(
-    r"\b(giam|voucher|coupon|qua\s*tang|tang\s*ngay|hoan\s*tien|qr|mua\s*kem"
-    r"|phan\s*mem|may\s*huy|bo\s*luu\s*dien|ups|uu\s*dai)\b",
+    r"\b(giam|tiet\s*kiem|tietkiem|save|saving|savings|voucher|coupon|qua\s*tang|tang\s*ngay|hoan\s*tien|qr|mua\s*kem"
+    r"|phan\s*mem|may\s*huy|bo\s*luu\s*dien|ups|uu\s*dai(?!\s*:?\s*\d))\b",
     re.IGNORECASE,
 )
+
+_VIEWS_COUNT_RE = re.compile(
+    r"\b(luot\s*xem|views?|click|truy\s*cap|views?\s*count|luot\s*truy\s*cap|luot\s*click|so\s*luot\s*xem)\b",
+    re.IGNORECASE,
+)
+
+_ID_CONTEXT_RE = re.compile(
+    r"\b(line_id|lineid|variant_id|variantid|product_id|productid|sku_id|skuid|option_id|optionid)\b",
+    re.IGNORECASE,
+)
+
+# Common paper sizes and specifications that shouldn't be treated as product model conflicts
+_IGNORED_MODEL_TOKENS = {
+    # Paper sizes
+    "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9",
+    "b0", "b1", "b2", "b3", "b4", "b5", "b6",
+    "f4", "letter", "legal",
+    # Network/Wireless
+    "2g", "3g", "4g", "5g",
+    # Dimensions/Tech/Graphics
+    "1d", "2d", "3d", "4k", "8k",
+    # Voltage/Power/Current
+    "12v", "24v", "110v", "220v",
+}
+
 
 
 @dataclass
@@ -268,8 +300,46 @@ def _score_candidate(tag: Tag, value: int) -> float:
     return score
 
 
+def _is_spec_or_count_value(tag: Tag, raw: str) -> bool:
+    """Return True if the candidate is immediately followed by a spec unit (e.g. 'trang', 'tờ')."""
+    # Get the text of the tag and its parent
+    texts = []
+    if hasattr(tag, "get_text"):
+        texts.append(tag.get_text(" ", strip=True))
+    if tag.parent and hasattr(tag.parent, "get_text"):
+        texts.append(tag.parent.get_text(" ", strip=True))
+
+    # Normalize texts
+    normalized_texts = [_normalize_label_text(t) for t in texts if t]
+
+    # Clean up the raw price string to build a regex
+    escaped_raw = re.escape(raw)
+    clean_digits = re.sub(r"[^\d]", "", raw)
+    patterns = [escaped_raw]
+    if clean_digits != raw:
+        patterns.append(re.escape(clean_digits))
+
+    pattern_str = "|".join(patterns)
+
+    # Regex to check if a spec unit or page unit follows the number.
+    # E.g. "50.000 trang", "50.000 tờ", "50000/trang", "50000 page", "50000 sheets"
+    unit_pattern = re.compile(
+        rf"(?:{pattern_str})\s*(?:/|\\|-|−)?\s*(?:trang|to|sheet|page|pages|ban\s*in|clicks?|san\s*pham|sp|pcs|cai|chiếc|chiec|gr|kg|ml|l|m|met|mét|cm|mm|in|inch|inches|w|hz|dpi|gb|mb|tb|user|users|ban\s*ve|phut|phút|dong\s*phuc|dongphuc|tui|hop|hộp|thùng|thung|lon|chai|cặp|cap|set|bộ|bo)\b",
+        re.IGNORECASE
+    )
+
+    for nt in normalized_texts:
+        if unit_pattern.search(nt):
+            return True
+
+    return False
+
+
 def _is_noise_candidate(tag: Tag, raw: str) -> bool:
     """Return True for phone fragments or promo discount amounts."""
+    if _is_spec_or_count_value(tag, raw):
+        return True
+
     context = _normalized_price_context(tag)
     raw_digits = re.sub(r"[^\d]", "", raw)
 
@@ -282,7 +352,14 @@ def _is_noise_candidate(tag: Tag, raw: str) -> bool:
     if _DISCOUNT_ONLY_CONTEXT_RE.search(context) and not _has_price_sale_context(context):
         return True
 
+    if _VIEWS_COUNT_RE.search(context):
+        return True
+
+    if _ID_CONTEXT_RE.search(context):
+        return True
+
     return False
+
 
 
 def _has_price_sale_context(context: str) -> bool:
@@ -315,10 +392,11 @@ def _normalized_price_context(tag: Tag) -> str:
     """Return label context near the price, with mojibake repaired when possible."""
     context = ""
     fallback = tag.get_text(" ", strip=True) if hasattr(tag, "get_text") else ""
-    for el in (tag, tag.parent, getattr(tag.parent, "parent", None)):
-        if el is None or not hasattr(el, "get_text"):
-            continue
-        text = el.get_text(" ", strip=True)
+    current = tag
+    for _ in range(4):
+        if current is None or not hasattr(current, "get_text"):
+            break
+        text = current.get_text(" ", strip=True)
         if (
             text
             and len(text) <= 300
@@ -327,6 +405,7 @@ def _normalized_price_context(tag: Tag) -> str:
         ):
             context = text
             break
+        current = current.parent
     if not context:
         context = fallback
 
@@ -357,6 +436,45 @@ def _has_meaningful_label_text(text: str) -> bool:
     return any(len(token) >= 2 for token in ascii_text.split())
 
 
+def _is_value_labeled_as_discount(text: str, val: int) -> bool:
+    """Return True only when a discount/savings label is *directly adjacent* to val.
+
+    Uses a tight window (≤40 chars) between label and value to avoid false
+    positives from two-column DOM layouts where ``get_text()`` flattens
+    all labels first, then all values (e.g. "Tiết kiệm: 11.500.000 13.000.000 1.500.000").
+    """
+    normalized = _normalize_label_text(text)
+    val_str = str(val)
+    if len(val_str) < 4:
+        return False
+    parts = [val_str]
+    parts.append(f"{val:,}".replace(",", "."))
+    parts.append(f"{val:,}")
+    escaped_parts = [re.escape(p) for p in parts]
+    price_pattern = "|".join(escaped_parts)
+    # Label keyword must appear within 40 chars before the value,
+    # with NO other VND price in between.
+    pattern = re.compile(
+        rf"\b(?:tiet\s*kiem|tietkiem|giam|save|off|km|gift|voucher|coupon|uu\s*dai)\b"
+        rf".{{0,40}}?(?:{price_pattern})",
+        re.IGNORECASE,
+    )
+    for m in pattern.finditer(normalized):
+        # Extract the text between label-end and value-start
+        label_part = re.match(
+            r"\b(?:tiet\s*kiem|tietkiem|giam|save|off|km|gift|voucher|coupon|uu\s*dai)\b",
+            m.group(), re.IGNORECASE,
+        )
+        gap = m.group()[label_part.end():]
+        # Remove the value itself from the gap
+        gap_before_val = re.sub(rf"(?:{price_pattern})$", "", gap)
+        # If another VND price sits in the gap, the label is for that other price
+        if _VND_PRICE_RE.search(gap_before_val):
+            continue
+        return True
+    return False
+
+
 def _score_price_cluster(tag: Tag, value: int) -> float:
     """Prefer the lower current price in compact old-price/discount clusters."""
     current: Tag | None = tag
@@ -370,7 +488,11 @@ def _score_price_cluster(tag: Tag, value: int) -> float:
                     for raw in _VND_PRICE_RE.findall(text)
                     if (parsed := _parse_raw_price(raw)) is not None
                 ]
-                unique_values = sorted(set(values))
+                filtered_values = [
+                    v for v in values
+                    if not _is_value_labeled_as_discount(text, v)
+                ]
+                unique_values = sorted(set(filtered_values))
                 if 2 <= len(unique_values) <= 4:
                     if value == unique_values[0]:
                         return 35.0
@@ -482,7 +604,77 @@ def _parse_raw_price(raw: str) -> int | None:
     return value
 
 
-def smart_scan_price(soup: BeautifulSoup) -> str | None:
+def _get_significant_keyword_tokens(keyword: str) -> list[str]:
+    # Normalize keyword
+    kw = keyword.lower().strip()
+    # Find model tokens (alphanumeric containing digits, e.g. "m211d", "2900")
+    model_tokens = re.findall(r"\b[a-z]*\d+[a-z]*\b", kw)
+    if model_tokens:
+        return model_tokens
+    # Fallback to significant words (length >= 3, skip generic terms like "may", "inn", "gia")
+    skip_words = {"may", "in", "gia", "hp", "canon", "brother", "epson"}
+    tokens = [t for t in re.findall(r"\b\w{3,}\b", kw) if t not in skip_words]
+    return tokens
+
+
+def _keyword_proximity_boost(tag: Tag, keyword: str) -> float:
+    """Calculate proximity score and check for model conflicts."""
+    if not keyword:
+        return 0.0
+
+    sig_tokens = _get_significant_keyword_tokens(keyword)
+    if not sig_tokens:
+        return 0.0
+
+    # 1. Walk up to check for conflicts (shallow search)
+    curr = tag
+    for _level in range(4): # Check up to 3 parent levels (level 0, 1, 2, 3)
+        if curr is None:
+            break
+        if curr.name in ("main", "body", "html"):
+            curr = curr.parent
+            continue
+        if hasattr(curr, "get_text"):
+            text = curr.get_text(" ", strip=True).lower()
+            if len(text) <= 1000:
+                # Strip out formatted price patterns first
+                clean_text = _VND_PRICE_RE.sub(" ", text)
+                # Strip out specifications/units that could be mistaken
+                # for model numbers (e.g. "12 tháng", "100 tờ")
+                clean_text = _SPEC_TEXT_CLEANUP_RE.sub(" ", clean_text)
+                all_models = re.findall(r"\b[a-z]*\d+[a-z]*\b", clean_text)
+                # Ignore numeric tokens resembling prices (e.g. length >= 5 or starting with 0)
+                # and ignore purely numeric tokens <= 2 digits (e.g. 1, 2, 12, 24)
+                all_models = [
+                    m for m in all_models
+                    if not (m.isdigit() and (len(m) >= 5 or m.startswith("0") or len(m) <= 2))
+                    and m not in _IGNORED_MODEL_TOKENS
+                ]
+
+                conflicts = [m for m in all_models if m not in sig_tokens]
+                if conflicts:
+                    # Conflicting model found in a small nearby container -> related product!
+                    return -35.0
+        curr = curr.parent
+
+    # 2. Walk up to find the target keyword (broader search)
+    curr = tag
+    for _level in range(6):
+        if curr is None:
+            break
+        if hasattr(curr, "get_text"):
+            text = curr.get_text(" ", strip=True).lower()
+            if any(t in text for t in sig_tokens):
+                # Target token found in ancestor!
+                return 15.0
+        curr = curr.parent
+
+    # If target tokens are not found in any ancestor, it is likely far from
+    # the main product details.
+    return -15.0
+
+
+def smart_scan_price(soup: BeautifulSoup, *, keyword: str = "") -> str | None:
     """Scan all elements for VND price text and return the best candidate.
 
     Returns the price as a digit string (e.g. "2750000"), or None.
@@ -541,6 +733,9 @@ def smart_scan_price(soup: BeautifulSoup) -> str | None:
                 continue
 
             score = _score_candidate(tag, value)
+            if keyword:
+                score += _keyword_proximity_boost(tag, keyword)
+
             source_tokens = ", ".join(sorted(_get_element_tokens(tag)))[:80]
             candidates.append(
                 _Candidate(

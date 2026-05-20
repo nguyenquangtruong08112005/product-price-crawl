@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from price_crawler.core.constants import TIMEOUTS
 from price_crawler.search.base import QuotaExhaustedError, SearchProvider
 from price_crawler.search.google_playwright import build_query, parse_google_api_items
 
@@ -45,7 +46,7 @@ class GoogleCSEProvider(SearchProvider):
         }
         logger.info("Google CSE query=%s limit=%s", query, limit)
 
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with httpx.AsyncClient(timeout=TIMEOUTS.http_client_s) as client:
             resp = await client.get(
                 "https://www.googleapis.com/customsearch/v1",
                 params=params,

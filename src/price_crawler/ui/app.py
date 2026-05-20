@@ -428,6 +428,10 @@ class PriceCrawlerApp(ctk.CTk):
         self._activity_line_count = 0
         self._technical_log_lines: list[str] = []
         self._technical_log_box: ctk.CTkTextbox | None = None
+        self._technical_log_window: ctk.CTkToplevel | None = None
+        self._performance_window: ctk.CTkToplevel | None = None
+        self._performance_label: ctk.CTkLabel | None = None
+        self._performance_box: ctk.CTkTextbox | None = None
         self._job_finished_seen = False
         self._active_table_cell: tuple[str, str] | None = None
 
@@ -1428,21 +1432,17 @@ class PriceCrawlerApp(ctk.CTk):
         detail_frame.grid_columnconfigure(0, weight=1)
         detail_frame.grid_rowconfigure(0, weight=1)
 
-        columns = ("rank", "price", "url", "evidence", "confidence", "warning")
+        columns = ("rank", "price", "url", "warning")
         tree = ttk.Treeview(detail_frame, columns=columns, show="headings", selectmode="browse")
         tree.grid(row=0, column=0, sticky="nsew")
         tree.heading("rank", text="#")
         tree.heading("price", text="Giá")
         tree.heading("url", text="Đường dẫn")
-        tree.heading("evidence", text="Nguồn")
-        tree.heading("confidence", text="Độ tin cậy")
         tree.heading("warning", text="Ghi chú")
         tree.column("rank", width=48, anchor="center", stretch=False)
         tree.column("price", width=120, anchor="center", stretch=False)
-        tree.column("url", width=420, anchor="w", stretch=True)
-        tree.column("evidence", width=160, anchor="w", stretch=False)
-        tree.column("confidence", width=90, anchor="center", stretch=False)
-        tree.column("warning", width=180, anchor="w", stretch=False)
+        tree.column("url", width=480, anchor="w", stretch=True)
+        tree.column("warning", width=200, anchor="w", stretch=False)
 
         y_scroll = ttk.Scrollbar(detail_frame, orient="vertical", command=tree.yview)
         y_scroll.grid(row=0, column=1, sticky="ns")
@@ -1461,8 +1461,6 @@ class PriceCrawlerApp(ctk.CTk):
                         rank,
                         format_vnd(item.price),
                         item.url,
-                        item.evidence,
-                        f"{item.confidence:.2f}" if item.confidence else "",
                         item.warning,
                     ),
                 )
@@ -1539,13 +1537,6 @@ class PriceCrawlerApp(ctk.CTk):
             elif col == 3:
                 item.url = value
             elif col == 4:
-                item.evidence = value
-            elif col == 5:
-                try:
-                    item.confidence = float(value) if value else 0.0
-                except ValueError:
-                    return
-            elif col == 6:
                 item.warning = value
             self.update_result_row(index, self.results[index])
             _reload_detail_rows()
@@ -1614,7 +1605,7 @@ class PriceCrawlerApp(ctk.CTk):
         ).grid(row=0, column=5, padx=(8, 0))
 
     def _copy_domain_details(self, keyword: str, domain: str, results) -> None:
-        lines = ["Từ khóa\tWebsite\tSTT\tĐường dẫn\tGiá\tNguồn\tĐộ tin cậy\tGhi chú"]
+        lines = ["Từ khóa\tWebsite\tSTT\tĐường dẫn\tGiá\tGhi chú"]
         for rank, item in enumerate(results, start=1):
             lines.append(
                 "\t".join(
@@ -1624,8 +1615,6 @@ class PriceCrawlerApp(ctk.CTk):
                         str(rank),
                         item.url,
                         format_vnd(item.price),
-                        item.evidence,
-                        f"{item.confidence:.2f}" if item.confidence else "",
                         item.warning,
                     ]
                 )
@@ -1649,8 +1638,10 @@ class PriceCrawlerApp(ctk.CTk):
         if len(self._technical_log_lines) > 500:
             del self._technical_log_lines[: len(self._technical_log_lines) - 500]
         if self._technical_log_box is not None:
+            self._technical_log_box.configure(state="normal")
             self._technical_log_box.insert("end", f"{line}\n")
             self._technical_log_box.see("end")
+            self._technical_log_box.configure(state="disabled")
 
     def _drain_worker_events(self) -> None:
         messages: list[str] = []
@@ -2019,6 +2010,10 @@ class PriceCrawlerApp(ctk.CTk):
         spread_scroll = ttk.Scrollbar(spread_frame, orient="vertical", command=spread_tree.yview)
         spread_scroll.grid(row=0, column=1, sticky="ns")
         spread_tree.configure(yscrollcommand=spread_scroll.set)
+        spread_tree.bind(
+            "<Control-Button-1>",
+            lambda event: (self._open_tree_row_url(spread_tree, event), "break"),
+        )
 
     def _draw_price_chart(self, canvas: tk.Canvas, rows) -> None:
         priced = [row for row in rows if row.numeric_price is not None]
@@ -2148,54 +2143,106 @@ class PriceCrawlerApp(ctk.CTk):
         if len(self._technical_log_lines) > 500:
             del self._technical_log_lines[: len(self._technical_log_lines) - 500]
         if self._technical_log_box is not None:
+            self._technical_log_box.configure(state="normal")
             self._technical_log_box.insert("end", "\n".join(lines) + "\n")
             self._technical_log_box.see("end")
+            self._technical_log_box.configure(state="disabled")
 
     def show_technical_log(self) -> None:
-        popup = ctk.CTkToplevel(self)
-        popup.title("Log kỹ thuật")
-        popup.geometry("900x520")
-        popup.minsize(700, 360)
-        popup.transient(self)
-        popup.grid_columnconfigure(0, weight=1)
-        popup.grid_rowconfigure(0, weight=1)
-        box = ctk.CTkTextbox(popup, wrap="word")
-        box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
-        self._technical_log_box = box
+        if getattr(self, "_opening_technical_log", False):
+            return
+        if self._technical_log_window is not None and self._technical_log_window.winfo_exists():
+            self._technical_log_window.lift()
+            self._technical_log_window.focus_force()
+            return
+        
+        self._opening_technical_log = True
+        try:
+            popup = ctk.CTkToplevel(self)
+            self._technical_log_window = popup
+            popup.title("Log kỹ thuật")
+            popup.geometry("900x520")
+            popup.minsize(700, 360)
+            popup.transient(self)
+            popup.grid_columnconfigure(0, weight=1)
+            popup.grid_rowconfigure(0, weight=1)
+            box = ctk.CTkTextbox(popup, wrap="word")
+            box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+            self._technical_log_box = box
+            
+            def _on_close() -> None:
+                if self._technical_log_box is box:
+                    self._technical_log_box = None
+                self._technical_log_window = None
+                popup.destroy()
 
-        def _on_close() -> None:
-            if self._technical_log_box is box:
-                self._technical_log_box = None
-            popup.destroy()
-
-        popup.protocol("WM_DELETE_WINDOW", _on_close)
-        lines = list(self._technical_log_lines)
-        if not lines:
-            lines = [f"File log: {log_file_path()}"]
-        box.insert("end", "\n".join(lines))
-        box.see("end")
+            popup.protocol("WM_DELETE_WINDOW", _on_close)
+            lines = list(self._technical_log_lines)
+            if not lines:
+                lines = [f"File log: {log_file_path()}"]
+            box.insert("end", "\n".join(lines) + "\n")
+            box.see("end")
+            box.configure(state="disabled")
+        finally:
+            self._opening_technical_log = False
 
     def _refresh_resources(self) -> None:
         snapshot = self.resource_monitor.sample()
         self._last_resource_snapshot = snapshot
+
+        if self._performance_window is not None and self._performance_window.winfo_exists():
+            if self._performance_label is not None:
+                self._performance_label.configure(text=resource_user_status(snapshot))
+            if self._performance_box is not None:
+                self._performance_box.configure(state="normal")
+                self._performance_box.delete("0.0", "end")
+                self._performance_box.insert("end", resource_detail_text(snapshot))
+                self._performance_box.configure(state="disabled")
+
         self.after(1000, self._refresh_resources)
 
     def show_performance_details(self) -> None:
-        popup = ctk.CTkToplevel(self)
-        popup.title("Chi tiết hiệu năng")
-        popup.geometry("460x260")
-        popup.minsize(420, 220)
-        popup.transient(self)
-        popup.grid_columnconfigure(0, weight=1)
-        popup.grid_rowconfigure(1, weight=1)
-        ctk.CTkLabel(
-            popup,
-            text=resource_user_status(self._last_resource_snapshot),
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
-        box = ctk.CTkTextbox(popup, wrap="word")
-        box.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
-        box.insert("end", resource_detail_text(self._last_resource_snapshot))
+        if getattr(self, "_opening_performance", False):
+            return
+        if self._performance_window is not None and self._performance_window.winfo_exists():
+            self._performance_window.lift()
+            self._performance_window.focus_force()
+            return
+            
+        self._opening_performance = True
+        try:
+            popup = ctk.CTkToplevel(self)
+            self._performance_window = popup
+            popup.title("Chi tiết hiệu năng")
+            popup.geometry("460x260")
+            popup.minsize(420, 220)
+            popup.transient(self)
+            popup.grid_columnconfigure(0, weight=1)
+            popup.grid_rowconfigure(1, weight=1)
+            
+            label = ctk.CTkLabel(
+                popup,
+                text=resource_user_status(self._last_resource_snapshot),
+                font=ctk.CTkFont(size=15, weight="bold"),
+            )
+            label.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
+            self._performance_label = label
+            
+            box = ctk.CTkTextbox(popup, wrap="word")
+            box.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
+            box.insert("end", resource_detail_text(self._last_resource_snapshot))
+            box.configure(state="disabled")
+            self._performance_box = box
+
+            def _on_close() -> None:
+                self._performance_label = None
+                self._performance_box = None
+                self._performance_window = None
+                popup.destroy()
+
+            popup.protocol("WM_DELETE_WINDOW", _on_close)
+        finally:
+            self._opening_performance = False
 
     def _table_domains_from_input(self, raw_domains: str) -> list[str]:
         if not raw_domains.strip():

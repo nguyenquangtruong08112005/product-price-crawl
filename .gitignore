@@ -24,3 +24,5 @@ logs/
 reports/
 profiles/
 *.egg-info/
+/scratch
+/scripts
