@@ -46,7 +46,7 @@ class DuckDuckGoProvider(SearchProvider):
         limit: int = 5,
     ) -> list[str]:
         # Bilingual query: Vietnamese + English for broader coverage
-        query = f'"{keyword}" giá'
+        query = f'{keyword} giá'
         if domain:
             query += f" site:{domain}"
 
@@ -76,6 +76,32 @@ class DuckDuckGoProvider(SearchProvider):
                         region="vn-vi",
                         max_results=min(limit, 30),
                     )
+
+                # Check for prices in DDG snippets
+                try:
+                    from price_crawler.search.base import SerpPriceRegistry
+                    from price_crawler.search.cloak_google import _extract_price_from_snippet
+                    for r in results:
+                        url = r.get("href")
+                        if not url:
+                            continue
+                        body = r.get("body", "")
+                        title = r.get("title", "")
+                        combined = f"{title} | {body}"
+                        price = _extract_price_from_snippet(combined)
+                        if price:
+                            SerpPriceRegistry.set(url, price, f"DuckDuckGo SERP: {price} ₫")
+                            logger.info(
+                                "DuckDuckGo: extracted price %s from snippet for %s",
+                                price,
+                                url,
+                            )
+                except Exception:
+                    logger.debug(
+                        "Failed to extract price from DDG result",
+                        exc_info=True,
+                    )
+
                 return [r["href"] for r in results if r.get("href")]
 
             except Exception as exc:

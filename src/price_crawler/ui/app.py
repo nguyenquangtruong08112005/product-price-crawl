@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import multiprocessing as mp
-import os
 import queue
 import tkinter as tk
 import tkinter.font as tkfont
@@ -15,17 +13,11 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import customtkinter as ctk
 
 from price_crawler.core.config import (
-    DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
     DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
-    DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S,
     DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
     DEFAULT_OPEN_SEARCH_TARGET_RESULTS,
-    DEFAULT_OUTLIER_HIGH_RATIO,
-    DEFAULT_OUTLIER_LOW_RATIO,
     load_config,
 )
-
-# load_config imported above alongside DEFAULT_OUTLIER_* constants
 from price_crawler.core.input_parser import parse_domains, parse_keywords
 from price_crawler.core.logging_config import log_file_path, setup_logging
 from price_crawler.core.models import STATUS_OK, CrawlResult, KeywordResult
@@ -37,366 +29,40 @@ from price_crawler.core.result_grouping import (
 from price_crawler.extractors.price import format_vnd
 from price_crawler.output.excel import ExcelWriter
 from price_crawler.output.results_store import CrawlResultStore, ResultQuery
-from price_crawler.services.crawl import resolve_open_search_keyword_concurrency, run_crawl_job
+from price_crawler.services.crawl import resolve_open_search_keyword_concurrency
+from price_crawler.ui.helpers import (
+    AUTO_OPEN_EXPORT_SETTING,
+    EXPORT_FOLDER_SETTING,
+    MAX_ACTIVITY_LINES,
+    MAX_TABLE_RESULT_COUNT,
+    PAGE_SIZE_OPTIONS,
+    TABLE_RESULT_COUNT,
+    WORKER_EVENT_ACTIVITY,
+    WORKER_EVENT_DONE,
+    WORKER_EVENT_ERROR,
+    WORKER_EVENT_LOG,
+    WORKER_EVENT_RESULT,
+    _activity_from_worker_message,
+    _default_export_folder,
+    _default_export_path,
+    _domain_slot_index_from_column,
+    _is_price_column,
+    _large_input_preflight_message,
+    _needs_large_batch_concurrency_confirmation,
+    _needs_large_input_preflight,
+    _open_file,
+    _settings_int,
+)
 from price_crawler.ui.resources import (
     ResourceMonitor,
     ResourceSnapshot,
     resource_detail_text,
     resource_user_status,
 )
+from price_crawler.ui.settings_dialog import show_settings_dialog
+from price_crawler.ui.worker import _crawl_worker_process
 
 logger = logging.getLogger(__name__)
-
-TABLE_RESULT_COUNT = 5
-MAX_TABLE_RESULT_COUNT = 10
-DEFAULT_CRAWL_SPEED = "Cân bằng"
-LARGE_INPUT_KEYWORD_THRESHOLD = 100
-LARGE_INPUT_DOMAIN_REQUEST_THRESHOLD = 500
-KEYWORD_CONCURRENCY_AUTO_LABEL = "Tự động"
-KEYWORD_CONCURRENCY_VALUES = [KEYWORD_CONCURRENCY_AUTO_LABEL, "1", "2", "3", "4"]
-CRAWL_SPEED_PRESETS = {
-    "Ổn định": {
-        "concurrency": 1,
-        "candidate_extraction_timeout_s": 150.0,
-        "open_search_http_timeout_s": 10.0,
-        "note": "Máy yếu hoặc mạng/site dễ chặn; chạy chậm nhưng ít tải.",
-    },
-    "Cân bằng": {
-        "concurrency": 3,
-        "candidate_extraction_timeout_s": DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
-        "open_search_http_timeout_s": DEFAULT_OPEN_SEARCH_HTTP_TIMEOUT_S,
-        "note": "Mặc định; phù hợp đa số máy văn phòng.",
-    },
-    "Nhanh": {
-        "concurrency": 5,
-        "candidate_extraction_timeout_s": 90.0,
-        "open_search_http_timeout_s": 6.0,
-        "note": "Cần CPU/RAM tốt và mạng ổn định; dễ tăng tải cho trình duyệt.",
-    },
-}
-WORKER_EVENT_LOG = "log"
-WORKER_EVENT_ACTIVITY = "activity"
-WORKER_EVENT_RESULT = "result"
-WORKER_EVENT_DONE = "done"
-WORKER_EVENT_ERROR = "error"
-PAGE_SIZE_OPTIONS = ["50", "100", "200", "500"]
-EXPORT_FOLDER_SETTING = "export_folder"
-AUTO_OPEN_EXPORT_SETTING = "export_auto_open"
-MAX_ACTIVITY_LINES = 50
-
-
-def _domain_slot_index_from_column(
-    column_id: str,
-    result_count: int = TABLE_RESULT_COUNT,
-) -> int | None:
-    """Map a Treeview column id to the domain summary slot index."""
-    if not column_id.startswith("#"):
-        return None
-    try:
-        one_based = int(column_id[1:])
-    except ValueError:
-        return None
-    if one_based < 4:
-        return None
-    slot = (one_based - 4) // 2
-    if slot >= result_count:
-        return None
-    return slot
-
-
-def _is_price_column(column_id: str) -> bool:
-    if not column_id.startswith("#"):
-        return False
-    try:
-        one_based = int(column_id[1:])
-    except ValueError:
-        return False
-    return one_based >= 5 and (one_based - 5) % 2 == 0
-
-
-def _settings_int(
-    settings: dict[str, str],
-    key: str,
-    default: int,
-    *,
-    minimum: int = 1,
-    maximum: int | None = None,
-) -> int:
-    try:
-        value = int(settings.get(key, ""))
-    except ValueError:
-        value = default
-    value = max(minimum, value)
-    if maximum is not None:
-        value = min(maximum, value)
-    return value
-
-
-def _settings_float(
-    settings: dict[str, str],
-    key: str,
-    default: float,
-    *,
-    minimum: float = 0.1,
-) -> float:
-    try:
-        value = float(settings.get(key, ""))
-    except ValueError:
-        value = default
-    return max(minimum, value)
-
-
-def _speed_preset(settings: dict[str, str]) -> dict[str, object]:
-    name = settings.get("crawl_speed", DEFAULT_CRAWL_SPEED)
-    return CRAWL_SPEED_PRESETS.get(name, CRAWL_SPEED_PRESETS[DEFAULT_CRAWL_SPEED])
-
-
-def _keyword_concurrency_label(setting: str | None) -> str:
-    if str(setting or "").strip().lower() == DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY:
-        return KEYWORD_CONCURRENCY_AUTO_LABEL
-    value = str(setting or "").strip()
-    return value if value in KEYWORD_CONCURRENCY_VALUES else KEYWORD_CONCURRENCY_AUTO_LABEL
-
-
-def _keyword_concurrency_setting_from_label(label: str) -> str:
-    if label == KEYWORD_CONCURRENCY_AUTO_LABEL:
-        return DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY
-    return label if label in {"1", "2", "3", "4"} else DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY
-
-
-def _needs_large_batch_concurrency_confirmation(
-    *,
-    keyword_count: int,
-    raw_domains: str,
-    keyword_concurrency_setting: str | None,
-) -> bool:
-    if raw_domains.strip() or keyword_count <= 30:
-        return False
-    setting = str(keyword_concurrency_setting or "").strip().lower()
-    if setting in {"", DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY}:
-        return False
-    try:
-        return int(setting) > 1
-    except ValueError:
-        return False
-
-
-def _needs_large_input_preflight(*, keyword_count: int, domain_count: int) -> bool:
-    if keyword_count >= LARGE_INPUT_KEYWORD_THRESHOLD:
-        return True
-    return keyword_count * max(1, domain_count) >= LARGE_INPUT_DOMAIN_REQUEST_THRESHOLD
-
-
-def _large_input_preflight_message(
-    *,
-    keyword_count: int,
-    domain_count: int,
-    target_results: int,
-    candidate_limit: int,
-    keyword_concurrency: int,
-) -> str:
-    lines = ["Bạn sắp chạy:", f"- {keyword_count:,} keyword".replace(",", ".")]
-    if domain_count:
-        total_requests = keyword_count * domain_count
-        lines.extend(
-            [
-                f"- Dò trong {domain_count} website đã nhập",
-                f"- Khoảng {total_requests:,} lượt tìm trên website".replace(",", "."),
-                "",
-                "Khuyến nghị: chia batch nhỏ nếu website dễ chặn hoặc cần kiểm tra thủ công.",
-            ]
-        )
-    else:
-        max_pages = keyword_count * max(target_results, candidate_limit)
-        lines.extend(
-            [
-                "- Tự tìm website",
-                f"- Mục tiêu {target_results} website/từ khóa",
-                f"- Tối đa {candidate_limit} trang thử cho mỗi từ khóa",
-                f"- Số từ khóa chạy cùng lúc: {keyword_concurrency}",
-                "",
-                f"Ước tính tối đa: {max_pages:,}+ trang sản phẩm/listing.".replace(",", "."),
-                "Khuyến nghị: chạy 100-300 từ khóa/lần nếu dùng chế độ tự tìm website.",
-            ]
-        )
-    lines.extend(["", "Bạn muốn bắt đầu batch này?"])
-    return "\n".join(lines)
-
-
-def _open_file(path: str) -> None:
-    if os.name == "nt":
-        os.startfile(path)  # type: ignore[attr-defined]
-        return
-    webbrowser.open(Path(path).resolve().as_uri())
-
-
-def _default_export_folder(settings: dict[str, str] | None = None) -> Path:
-    settings = settings or {}
-    configured = settings.get(EXPORT_FOLDER_SETTING, "").strip()
-    if configured:
-        return Path(configured)
-    return Path.cwd() / "output"
-
-
-def _default_export_path(
-    *,
-    run_id: int | None,
-    export_folder: str | Path | None = None,
-    now: datetime | None = None,
-) -> Path:
-    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M")
-    run_part = str(run_id) if run_id is not None else "view"
-    folder = Path(export_folder) if export_folder is not None else Path.cwd() / "output"
-    return folder / f"prices_{run_part}_{stamp}.xlsx"
-
-
-def _activity_from_worker_message(message: str) -> str | None:
-    msg = message.strip()
-    if not msg:
-        return None
-    lower = msg.lower()
-    if lower.startswith("candidate ") or ("http" in lower and "đã xuất" not in lower):
-        return None
-    if lower.startswith("cấu hình:") or lower.startswith("search providers:"):
-        return None
-    if lower.startswith("processing "):
-        return msg.replace("Processing", "Đang xử lý", 1)
-    if lower.startswith("wrote excel row for:"):
-        keyword = msg.split(":", 1)[1].split("(", 1)[0].strip()
-        return f"Hoàn tất keyword: {keyword}"
-    if "stopped by user request" in lower:
-        return "Đã nhận yêu cầu dừng sau tác vụ hiện tại."
-    if "hoàn tất" in lower:
-        return msg
-    if "phát hiện" in lower and "bất thường" in lower:
-        return msg
-    if "không tìm được giá thay thế" in lower:
-        return msg
-    if "site search thất bại" in lower:
-        return "Site search chưa có kết quả, đang thử nguồn tìm kiếm dự phòng."
-    if "lỗi" in lower or "blocked" in lower or "bị chặn" in lower:
-        return msg
-    return None
-
-
-def _safe_put_worker_event(
-    event_queue: mp.Queue,
-    event_type: str,
-    payload: object,
-    *,
-    timeout: float = 0.1,
-) -> None:
-    try:
-        event_queue.put((event_type, payload), timeout=timeout)
-    except queue.Full:
-        if event_type != WORKER_EVENT_LOG:
-            event_queue.put((event_type, payload))
-
-
-def _crawl_worker_process(
-    keywords: str,
-    domains: str,
-    output_path: str,
-    event_queue: mp.Queue,
-    stop_event: mp.Event,
-) -> None:
-    """Run the crawler outside Tk's process so heavy work cannot freeze UI."""
-    try:
-        setup_logging()
-        configure_playwright_browser_path()
-        logger.info("Starting crawl worker process. output_path=%s", output_path)
-
-        # Load user settings from DB before building config
-        saved_settings: dict[str, str] = {}
-        try:
-            store_tmp = CrawlResultStore()
-            saved_settings = store_tmp.load_all_settings()
-            store_tmp.close()
-        except Exception:
-            logger.debug("Could not load saved settings from DB")
-
-        speed = _speed_preset(saved_settings)
-        config = load_config(
-            concurrency=int(speed["concurrency"]),
-            open_search_candidate_limit=_settings_int(
-                saved_settings,
-                "open_search_candidate_limit",
-                DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
-                minimum=1,
-                maximum=50,
-            ),
-            open_search_target_results=_settings_int(
-                saved_settings,
-                "open_search_target_results",
-                DEFAULT_OPEN_SEARCH_TARGET_RESULTS,
-                minimum=1,
-                maximum=MAX_TABLE_RESULT_COUNT,
-            ),
-            candidate_extraction_timeout_s=float(
-                speed["candidate_extraction_timeout_s"]
-            ),
-            open_search_http_timeout_s=float(speed["open_search_http_timeout_s"]),
-            outlier_low_ratio=_settings_float(
-                saved_settings,
-                "outlier_low_ratio",
-                DEFAULT_OUTLIER_LOW_RATIO,
-                minimum=0.1,
-            ),
-            outlier_high_ratio=_settings_float(
-                saved_settings,
-                "outlier_high_ratio",
-                DEFAULT_OUTLIER_HIGH_RATIO,
-                minimum=1.01,
-            ),
-            open_search_keyword_concurrency=saved_settings.get(
-                "open_search_keyword_concurrency",
-                DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
-            ),
-        )
-
-        def progress(message: str) -> None:
-            _safe_put_worker_event(event_queue, WORKER_EVENT_LOG, message)
-
-        def on_keyword_result(index: int, result: KeywordResult) -> None:
-            _safe_put_worker_event(
-                event_queue,
-                WORKER_EVENT_RESULT,
-                (index, result),
-                timeout=1.0,
-            )
-
-        progress(
-            f"Cấu hình: concurrency={config.concurrency}, "
-            f"speed={saved_settings.get('crawl_speed', DEFAULT_CRAWL_SPEED)}, "
-            f"headless={config.headless}, "
-            f"browser_channel={config.browser_channel or 'default'}, "
-            f"target_results={config.open_search_target_results}, "
-            f"candidate_limit={config.open_search_candidate_limit}, "
-            f"candidate_timeout={config.candidate_extraction_timeout_s}s, "
-            f"http_timeout={config.open_search_http_timeout_s}s, "
-            f"outlier_low={config.outlier_low_ratio}, "
-            f"outlier_high={config.outlier_high_ratio}, "
-            f"keyword_concurrency={config.open_search_keyword_concurrency}"
-        )
-        asyncio.run(
-            run_crawl_job(
-                raw_keywords=keywords,
-                raw_domains=domains,
-                output_path=output_path,
-                config=config,
-                progress=progress,
-                should_stop=stop_event.is_set,
-                on_keyword_result=on_keyword_result,
-            )
-        )
-        progress(
-            "Hoàn tất. Kết quả đã lưu vào DB nội bộ; bấm Xuất ra Excel khi cần file."
-        )
-        _safe_put_worker_event(event_queue, WORKER_EVENT_DONE, None, timeout=1.0)
-    except Exception as exc:
-        logger.exception("Crawl worker process failed")
-        _safe_put_worker_event(event_queue, WORKER_EVENT_ERROR, str(exc), timeout=1.0)
-        _safe_put_worker_event(event_queue, WORKER_EVENT_DONE, None, timeout=1.0)
 
 
 class PriceCrawlerApp(ctk.CTk):
@@ -1050,268 +716,7 @@ class PriceCrawlerApp(ctk.CTk):
         return str(value).lower() in {"1", "true", "yes", "on"}
 
     def _show_settings(self) -> None:
-        popup = ctk.CTkToplevel(self)
-        popup.title("Cài đặt")
-        popup.geometry("660x600")
-        popup.minsize(600, 540)
-        popup.transient(self)
-        popup.grab_set()
-        popup.grid_columnconfigure(1, weight=1)
-
-        store = CrawlResultStore()
-        saved = store.load_all_settings()
-        store.close()
-
-        current_low = saved.get("outlier_low_ratio", str(DEFAULT_OUTLIER_LOW_RATIO))
-        current_high = saved.get("outlier_high_ratio", str(DEFAULT_OUTLIER_HIGH_RATIO))
-        current_target = saved.get(
-            "open_search_target_results", str(DEFAULT_OPEN_SEARCH_TARGET_RESULTS)
-        )
-        current_limit = saved.get(
-            "open_search_candidate_limit", str(DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT)
-        )
-        current_speed = saved.get("crawl_speed", DEFAULT_CRAWL_SPEED)
-        if current_speed not in CRAWL_SPEED_PRESETS:
-            current_speed = DEFAULT_CRAWL_SPEED
-        current_keyword_concurrency = _keyword_concurrency_label(
-            saved.get(
-                "open_search_keyword_concurrency",
-                DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
-            )
-        )
-        current_export_folder = str(_default_export_folder(saved))
-        current_auto_open = str(saved.get(AUTO_OPEN_EXPORT_SETTING, "false")).lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
-
-        ctk.CTkLabel(
-            popup,
-            text="Cài đặt dò giá",
-            font=ctk.CTkFont(size=16, weight="bold"),
-        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=20, pady=(18, 4))
-        ctk.CTkLabel(
-            popup,
-            text="Các mục này chỉ áp dụng cho lần chạy tiếp theo.",
-            text_color="gray60",
-            justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
-
-        ctk.CTkLabel(popup, text="Số website muốn lấy cho mỗi từ khóa:").grid(
-            row=2, column=0, sticky="w", padx=20, pady=6
-        )
-        target_var = ctk.StringVar(value=current_target)
-        ctk.CTkEntry(popup, textvariable=target_var, width=120).grid(
-            row=2, column=1, sticky="w", padx=20, pady=6
-        )
-
-        ctk.CTkLabel(popup, text="Số trang thử tối đa cho mỗi từ khóa:").grid(
-            row=3, column=0, sticky="w", padx=20, pady=6
-        )
-        limit_var = ctk.StringVar(value=current_limit)
-        ctk.CTkEntry(popup, textvariable=limit_var, width=120).grid(
-            row=3, column=1, sticky="w", padx=20, pady=6
-        )
-
-        ctk.CTkLabel(popup, text="Tốc độ chạy:").grid(
-            row=4, column=0, sticky="w", padx=20, pady=6
-        )
-        speed_var = ctk.StringVar(value=current_speed)
-        ctk.CTkOptionMenu(
-            popup,
-            variable=speed_var,
-            values=list(CRAWL_SPEED_PRESETS),
-            width=160,
-        ).grid(row=4, column=1, sticky="w", padx=20, pady=6)
-
-        speed_note = ctk.CTkLabel(
-            popup,
-            text=str(CRAWL_SPEED_PRESETS[current_speed]["note"]),
-            text_color="gray60",
-            justify="left",
-        )
-        speed_note.grid(row=5, column=0, columnspan=2, sticky="w", padx=20)
-
-        def _refresh_speed_note(*_args: object) -> None:
-            speed_note.configure(text=str(CRAWL_SPEED_PRESETS[speed_var.get()]["note"]))
-
-        speed_var.trace_add("write", _refresh_speed_note)
-
-        ctk.CTkLabel(popup, text="Số từ khóa chạy cùng lúc:").grid(
-            row=6, column=0, sticky="w", padx=20, pady=6
-        )
-        keyword_concurrency_var = ctk.StringVar(value=current_keyword_concurrency)
-        ctk.CTkOptionMenu(
-            popup,
-            variable=keyword_concurrency_var,
-            values=KEYWORD_CONCURRENCY_VALUES,
-            width=160,
-        ).grid(row=6, column=1, sticky="w", padx=20, pady=6)
-        ctk.CTkLabel(
-            popup,
-            text=(
-                "Tự động là lựa chọn khuyến nghị. Chỉ tăng số này khi máy khỏe và mạng ổn.\n"
-                "Chạy quá nhiều từ khóa cùng lúc có thể khiến website yêu cầu xác minh."
-            ),
-            text_color="gray60",
-            font=ctk.CTkFont(size=11),
-            justify="left",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 6))
-
-        ctk.CTkLabel(popup, text="Bỏ giá quá thấp so với mặt bằng:").grid(
-            row=8, column=0, sticky="w", padx=20, pady=6
-        )
-        low_var = ctk.StringVar(value=current_low)
-        ctk.CTkEntry(popup, textvariable=low_var, width=120).grid(
-            row=8, column=1, sticky="w", padx=20, pady=6
-        )
-        ctk.CTkLabel(
-            popup,
-            text="Ví dụ: 0.55 nghĩa là giá thấp hơn khoảng một nửa sẽ bị xem là bất thường.",
-            text_color="gray60",
-            font=ctk.CTkFont(size=11),
-        ).grid(row=9, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 4))
-
-        ctk.CTkLabel(popup, text="Bỏ giá quá cao so với mặt bằng:").grid(
-            row=10, column=0, sticky="w", padx=20, pady=6
-        )
-        high_var = ctk.StringVar(value=current_high)
-        ctk.CTkEntry(popup, textvariable=high_var, width=120).grid(
-            row=10, column=1, sticky="w", padx=20, pady=6
-        )
-        ctk.CTkLabel(
-            popup,
-            text="Ví dụ: 1.75 nghĩa là giá cao hơn nhiều so với các website khác.",
-            text_color="gray60",
-            font=ctk.CTkFont(size=11),
-        ).grid(row=11, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
-
-        ctk.CTkLabel(popup, text="Thư mục lưu file Excel:").grid(
-            row=12, column=0, sticky="w", padx=20, pady=6
-        )
-        export_folder_var = ctk.StringVar(value=current_export_folder)
-        export_row = ctk.CTkFrame(popup, fg_color="transparent")
-        export_row.grid(row=12, column=1, sticky="ew", padx=20, pady=6)
-        export_row.grid_columnconfigure(0, weight=1)
-        ctk.CTkEntry(export_row, textvariable=export_folder_var).grid(
-            row=0, column=0, sticky="ew"
-        )
-
-        def _choose_export_folder() -> None:
-            selected = filedialog.askdirectory(
-                title="Chọn thư mục lưu Excel",
-                initialdir=export_folder_var.get() or str(Path.cwd()),
-                parent=popup,
-            )
-            if selected:
-                export_folder_var.set(selected)
-
-        ctk.CTkButton(
-            export_row,
-            text="Chọn",
-            width=68,
-            fg_color="#666666",
-            hover_color="#555555",
-            command=_choose_export_folder,
-        ).grid(row=0, column=1, padx=(8, 0))
-
-        auto_open_var = ctk.BooleanVar(value=current_auto_open)
-        ctk.CTkCheckBox(
-            popup,
-            text="Tự mở Excel sau khi xuất",
-            variable=auto_open_var,
-        ).grid(row=13, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
-
-        btn_frame = ctk.CTkFrame(popup, fg_color="transparent")
-        btn_frame.grid(row=14, column=0, columnspan=2, sticky="ew", padx=20, pady=(8, 18))
-        btn_frame.grid_columnconfigure(0, weight=1)
-
-        def _save() -> None:
-            try:
-                target_val = int(target_var.get())
-                limit_val = int(limit_var.get())
-                low_val = float(low_var.get())
-                high_val = float(high_var.get())
-            except ValueError:
-                messagebox.showerror("Lỗi", "Vui lòng nhập số hợp lệ.", parent=popup)
-                return
-            if not (1 <= target_val <= MAX_TABLE_RESULT_COUNT):
-                messagebox.showerror(
-                    "Lỗi",
-                    f"Số website muốn lấy phải từ 1 đến {MAX_TABLE_RESULT_COUNT}.",
-                    parent=popup,
-                )
-                return
-            if not (target_val <= limit_val <= 50):
-                messagebox.showerror(
-                    "Lỗi",
-                    "Số trang thử phải lớn hơn hoặc bằng số website muốn lấy và không quá 50.",
-                    parent=popup,
-                )
-                return
-            if not (0.1 <= low_val <= 0.99):
-                messagebox.showerror(
-                    "Lỗi", "Mốc giá thấp phải từ 0.1 đến 0.99.", parent=popup
-                )
-                return
-            if high_val < 1.01:
-                messagebox.showerror("Lỗi", "Mốc giá cao phải từ 1.01 trở lên.", parent=popup)
-                return
-
-            s = CrawlResultStore()
-            s.save_setting("open_search_target_results", str(target_val))
-            s.save_setting("open_search_candidate_limit", str(limit_val))
-            s.save_setting("crawl_speed", speed_var.get())
-            keyword_concurrency_setting = _keyword_concurrency_setting_from_label(
-                keyword_concurrency_var.get()
-            )
-            s.save_setting(
-                "open_search_keyword_concurrency",
-                keyword_concurrency_setting,
-            )
-            s.save_setting("outlier_low_ratio", str(low_val))
-            s.save_setting("outlier_high_ratio", str(high_val))
-            s.save_setting(EXPORT_FOLDER_SETTING, export_folder_var.get().strip())
-            s.save_setting(AUTO_OPEN_EXPORT_SETTING, "true" if auto_open_var.get() else "false")
-            s.close()
-            self.table_result_count = target_val
-            self._configure_table_columns(self.table_domains)
-            for index in sorted(self.results):
-                self.update_result_row(index, self.results[index])
-            self.log(
-                "Đã lưu cài đặt: "
-                f"target_results={target_val}, candidate_limit={limit_val}, "
-                f"speed={speed_var.get()}, "
-                f"keyword_concurrency={keyword_concurrency_setting}, "
-                f"outlier_low={low_val}, outlier_high={high_val}"
-            )
-            popup.destroy()
-
-        def _reset() -> None:
-            target_var.set(str(DEFAULT_OPEN_SEARCH_TARGET_RESULTS))
-            limit_var.set(str(DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT))
-            speed_var.set(DEFAULT_CRAWL_SPEED)
-            keyword_concurrency_var.set(KEYWORD_CONCURRENCY_AUTO_LABEL)
-            low_var.set(str(DEFAULT_OUTLIER_LOW_RATIO))
-            high_var.set(str(DEFAULT_OUTLIER_HIGH_RATIO))
-            export_folder_var.set(str(Path.cwd() / "output"))
-            auto_open_var.set(False)
-
-        ctk.CTkButton(
-            btn_frame, text="Mặc định", width=100,
-            fg_color="#666666", hover_color="#555555",
-            command=_reset,
-        ).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(btn_frame, text="Lưu", width=100, command=_save).grid(
-            row=0, column=1, padx=(8, 0)
-        )
-        ctk.CTkButton(
-            btn_frame, text="Hủy", width=80,
-            fg_color="#666666", hover_color="#555555",
-            command=popup.destroy,
-        ).grid(row=0, column=2, padx=(8, 0))
+        show_settings_dialog(self)
 
     def show_help(self) -> None:
         messagebox.showinfo(
@@ -1542,8 +947,10 @@ class PriceCrawlerApp(ctk.CTk):
             _reload_detail_rows()
 
         def _edit_detail_cell(event=None) -> str:
-            row_id = tree.identify_row(event.y) if event is not None else (
-                tree.selection()[0] if tree.selection() else ""
+            row_id = (
+                tree.identify_row(event.y)
+                if event is not None
+                else (tree.selection()[0] if tree.selection() else "")
             )
             column_id = tree.identify_column(event.x) if event is not None else "#2"
             if not row_id or column_id == "#1":
@@ -1672,11 +1079,7 @@ class PriceCrawlerApp(ctk.CTk):
             for activity in activities:
                 self.add_activity(activity)
 
-        if (
-            self.worker is not None
-            and not self.worker.is_alive()
-            and not self._job_finished_seen
-        ):
+        if self.worker is not None and not self.worker.is_alive() and not self._job_finished_seen:
             if self.worker.exitcode not in (0, None):
                 self.log(f"Worker dừng bất thường với exit code {self.worker.exitcode}")
             self._job_finished()
@@ -1744,16 +1147,13 @@ class PriceCrawlerApp(ctk.CTk):
         self._update_page_label()
         self.status_label.configure(
             text=(
-                f"Trạng thái: đang xem {len(self.results)}/{self.total_filtered_rows} "
-                f"dòng đã lọc"
+                f"Trạng thái: đang xem {len(self.results)}/{self.total_filtered_rows} dòng đã lọc"
             )
         )
 
     def _current_result_query(self) -> ResultQuery:
         domain_label = (
-            self.filter_domain_var.get()
-            if hasattr(self, "filter_domain_var")
-            else "Tất cả"
+            self.filter_domain_var.get() if hasattr(self, "filter_domain_var") else "Tất cả"
         )
         domain = "" if domain_label == "Tất cả" else domain_label
         return ResultQuery(
@@ -1838,11 +1238,7 @@ class PriceCrawlerApp(ctk.CTk):
     def refresh_run_history(self) -> None:
         if not hasattr(self, "run_tree"):
             return
-        query = (
-            self.run_search_var.get().strip().lower()
-            if hasattr(self, "run_search_var")
-            else ""
-        )
+        query = self.run_search_var.get().strip().lower() if hasattr(self, "run_search_var") else ""
         selected = self.selected_run_id or self.active_run_id
         store = CrawlResultStore()
         try:
@@ -2155,7 +1551,7 @@ class PriceCrawlerApp(ctk.CTk):
             self._technical_log_window.lift()
             self._technical_log_window.focus_force()
             return
-        
+
         self._opening_technical_log = True
         try:
             popup = ctk.CTkToplevel(self)
@@ -2169,7 +1565,7 @@ class PriceCrawlerApp(ctk.CTk):
             box = ctk.CTkTextbox(popup, wrap="word")
             box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
             self._technical_log_box = box
-            
+
             def _on_close() -> None:
                 if self._technical_log_box is box:
                     self._technical_log_box = None
@@ -2208,7 +1604,7 @@ class PriceCrawlerApp(ctk.CTk):
             self._performance_window.lift()
             self._performance_window.focus_force()
             return
-            
+
         self._opening_performance = True
         try:
             popup = ctk.CTkToplevel(self)
@@ -2219,7 +1615,7 @@ class PriceCrawlerApp(ctk.CTk):
             popup.transient(self)
             popup.grid_columnconfigure(0, weight=1)
             popup.grid_rowconfigure(1, weight=1)
-            
+
             label = ctk.CTkLabel(
                 popup,
                 text=resource_user_status(self._last_resource_snapshot),
@@ -2227,7 +1623,7 @@ class PriceCrawlerApp(ctk.CTk):
             )
             label.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
             self._performance_label = label
-            
+
             box = ctk.CTkTextbox(popup, wrap="word")
             box.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
             box.insert("end", resource_detail_text(self._last_resource_snapshot))
@@ -2253,7 +1649,7 @@ class PriceCrawlerApp(ctk.CTk):
             return []
 
     def _configure_table_columns(self, domains: list[str]) -> None:
-        self.table_domains = domains[:self.table_result_count]
+        self.table_domains = domains[: self.table_result_count]
         labels = self.table_domains or [
             f"Website {idx}" for idx in range(1, self.table_result_count + 1)
         ]
@@ -2474,11 +1870,7 @@ class PriceCrawlerApp(ctk.CTk):
             return
         values = list(tree.item(row_id, "values"))
         url = next(
-            (
-                str(value)
-                for value in values
-                if str(value).startswith(("http://", "https://"))
-            ),
+            (str(value) for value in values if str(value).startswith(("http://", "https://"))),
             "",
         )
         if url:

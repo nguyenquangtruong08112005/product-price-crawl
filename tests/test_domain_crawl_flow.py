@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from price_crawler.core.models import STATUS_OK, CrawlResult
 from price_crawler.domain import DomainKnowledgeRepository, SearchPattern
 from price_crawler.services import crawl
+from price_crawler.services.url_filter import filter_search_urls
 
 
 def test_domain_first_processes_all_domains(monkeypatch, tmp_path):
@@ -49,7 +50,7 @@ def test_domain_keyword_uses_cached_pattern_before_legacy_provider(monkeypatch, 
             )
         )
 
-        async def fake_extract_product_price(url, *_args):
+        async def fake_extract_product_price(url, *_args, **kwargs):
             return CrawlResult(url=url, price="1.000.000", status=STATUS_OK)
 
         monkeypatch.setattr(crawl, "_extract_product_price", fake_extract_product_price)
@@ -440,7 +441,7 @@ def test_filter_google_urls_excludes_tag_pages():
         "https://thiensoncomputer.vn/tags/may-in-hp-laserjet-pro-m404dn-gia-re/",
         "https://other.com/may-in-hp-laserjet-pro-m404dn",
     ]
-    filtered = crawl._filter_google_urls("m404dn", urls)
+    filtered = filter_search_urls("m404dn", urls)
     # Only the last one should remain, since the first three are tag/keyword/tags pages
     assert len(filtered) == 1
     assert filtered[0] == "https://other.com/may-in-hp-laserjet-pro-m404dn"

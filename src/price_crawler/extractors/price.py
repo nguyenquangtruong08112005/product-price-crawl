@@ -372,7 +372,13 @@ def _normalize_context(text: str) -> str:
     return re.sub(r"\s+", " ", ascii_text).casefold()
 
 
-async def extract_price(page, url: str, timeout_s: float | None = None, keyword: str = "") -> str:
+async def extract_price(
+    page,
+    url: str,
+    timeout_s: float | None = None,
+    keyword: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> str:
     nav_timeout = int(timeout_s * 1000) if timeout_s else TIMEOUTS.navigation_ms
     try:
         logger.info("Navigating product page. url=%s", url)
@@ -408,7 +414,7 @@ async def extract_price(page, url: str, timeout_s: float | None = None, keyword:
         # Use unified extraction pipeline on rendered HTML
         from price_crawler.extractors.pipeline import extract_price_from_html
 
-        price = extract_price_from_html(html, url=url, keyword=keyword)
+        price = extract_price_from_html(html, url=url, keyword=keyword, metadata=metadata)
         if price:
             logger.info("Price found via pipeline. url=%s price=%s", url, price)
             return price

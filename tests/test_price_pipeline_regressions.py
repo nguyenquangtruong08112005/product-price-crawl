@@ -403,3 +403,125 @@ def test_pipeline_rejects_hidden_price_accessory_inputs():
     </body></html>
     """
     assert extract_price_from_html(html) == "Liên hệ"
+
+
+def test_pipeline_rejects_mismatched_opengraph_price_when_keyword_is_known():
+    html = """
+    <html>
+      <head>
+        <meta property="og:title" content="Hop muc HP 151A W1510A">
+        <meta property="product:price:amount" content="250000">
+      </head>
+      <body>
+        <h1>May in HP LaserJet Pro 4003dn</h1>
+      </body>
+    </html>
+    """
+
+    assert extract_price_from_html(html, keyword="HP 4003dn") is None
+
+
+def test_dom_itemprop_price_requires_matching_product_scope_with_keyword():
+    html = """
+    <html><body>
+      <main>
+        <h1>May in HP LaserJet Pro 4003dn</h1>
+        <div itemscope itemtype="https://schema.org/Product">
+          <span itemprop="name">Hop muc HP 151A W1510A</span>
+          <span itemprop="price" content="250000">250.000 d</span>
+        </div>
+      </main>
+    </body></html>
+    """
+
+    assert extract_price_from_html(html, keyword="HP 4003dn") is None
+
+
+def test_pipeline_rejects_related_prices_on_contact_page_thanhlinh():
+    html = """
+    <html><body>
+      <div id="content">
+        <h1>Máy in Canon LBP 2900</h1>
+        <div class="product-info">
+          <div class="price-box">
+            <span class="price">Giá: Liên hệ</span>
+          </div>
+        </div>
+        <h3>Sản phẩm liên quan</h3>
+        <div class="row">
+          <div class="product-layout">
+            <div class="product-thumb">
+              <div class="caption">
+                <h4><a href="#">Máy in Canon LBP 6030</a></h4>
+                <p class="price">9.734.000 đ</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "Liên hệ"
+
+
+def test_pipeline_handles_old_price_penalty_and_contact_price_havietpro():
+    html = """
+    <html><body>
+      <div id="content">
+        <h1>Máy in HP LaserJet Pro M404dn</h1>
+        <div class="detail-product">
+          <div class="detail-row">
+            <span>Giá khuyến mại:</span>
+            <span>Liên hệ</span>
+          </div>
+          <div class="detail-row">
+            <span>Giá bán:</span>
+            <div class="old-price black">9.450.000 VNĐ</div>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "Liên hệ"
+
+
+def test_pipeline_prefers_promo_price_mayinchinhhang():
+    html = """
+    <html><body>
+      <div id="content">
+        <h1>Máy in Canon LBP 2900</h1>
+        <div class="product-info">
+          <span class="text-decoration-line-through sale_price">10.000.000đ</span>
+          <span id="price_show">8.700.000đ</span>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "8700000"
+
+
+def test_pipeline_prunes_huyhoang_related_products_table():
+    html = """
+    <html><body>
+      <div id="content">
+        <h1>Máy in Canon MF452dw</h1>
+        <div class="product-info">
+          <span class="price">Giá: Liên hệ</span>
+        </div>
+        <div class="table-responsive">
+          <h2>Sản phẩm thường được mua kèm</h2>
+          <table class="product-item">
+            <tr>
+              <td>Mực in 12A</td>
+              <td class="price">450.000đ</td>
+            </tr>
+            <tr>
+              <td>Khay giấy Canon</td>
+              <td class="price">1.200.000đ</td>
+            </tr>
+          </table>
+        </div>
+      </div>
+    </body></html>
+    """
+    assert extract_price_from_html(html) == "Liên hệ"

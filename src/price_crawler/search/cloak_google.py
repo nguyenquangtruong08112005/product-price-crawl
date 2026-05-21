@@ -25,6 +25,8 @@ from urllib.parse import (
     urlunparse,
 )
 
+from bs4 import BeautifulSoup
+
 from price_crawler.core.constants import (
     BROWSER,
     CAPTCHA_COOLDOWN_S,
@@ -34,7 +36,7 @@ from price_crawler.core.constants import (
     MIN_SEARCH_DELAY_S,
     TIMEOUTS,
 )
-from price_crawler.search.base import SearchProvider
+from price_crawler.search.base import SearchProvider, SerpPriceRegistry
 from price_crawler.search.domain_filter import is_product_url as _is_product_url
 
 logger = logging.getLogger(__name__)
@@ -96,6 +98,49 @@ def _normalize_url(url: str) -> str:
         return urlunparse(parsed._replace(query=new_query))
     except Exception:
         return url
+
+def _extract_price_from_snippet(html_content: str) -> str | None:
+    """Extract numeric price string from Google result snippet HTML.
+    
+    Scans for typical Vietnamese price formats such as 4.089.000 ₫, 3.990.000đ.
+    """
+    if not html_content:
+        return None
+    # Normalize HTML entities and spaces
+    html_content = html_content.replace("&nbsp;", " ").replace("\xa0", " ")
+    soup = BeautifulSoup(html_content, "lxml")
+    
+    # Vietnamese price pattern (e.g., 4.089.000 ₫)
+    price_pattern = re.compile(
+        r"\b([1-9]\d{0,2}(?:[.,]\d{3})+)\s*(?:₫|đ|vnđ|vnd|đ\.)", 
+        re.IGNORECASE
+    )
+    
+    text = soup.get_text(" ")
+    text = re.sub(r"\s+", " ", text)
+    
+    candidates = []
+    for match in price_pattern.finditer(text):
+        price_str = match.group(1)
+        clean_price = price_str.replace(".", "").replace(",", "")
+        try:
+            val = int(clean_price)
+            # Limit to reasonable tech product price ranges: 10k - 250M VND
+            if 10000 <= val <= 250000000:
+                candidates.append((val, match.group(0)))
+        except ValueError:
+            continue
+            
+    if candidates:
+        # Check if there are strong rich snippet indicators in proximity
+        lower_text = text.lower()
+        signals = ["còn hàng", "in stock", "đánh giá", "·", "rating", "review"]
+        has_signal = any(sig in lower_text for sig in signals)
+        if has_signal:
+            return str(candidates[0][0])
+        return str(candidates[0][0])
+        
+    return None
 
 
 class CloakGoogleProvider(SearchProvider):
@@ -216,8 +261,8 @@ class CloakGoogleProvider(SearchProvider):
         await self._ensure_browser()
         assert self._context is not None
 
-        # Quote product codes to avoid broad unrelated SERP results.
-        query = f'"{keyword}" giá'
+        # Search in both Vietnamese and English for broader coverage
+        query = f'{keyword} giá'
         if domain:
             query += f" site:{domain}"
 
@@ -225,7 +270,7 @@ class CloakGoogleProvider(SearchProvider):
         try:
             urls: list[str] = []
             page_size = 10
-            
+
             for offset in range(0, limit, page_size):
                 google_url = (
                     f"https://www.google.com/search?q={_url_encode(query)}"
@@ -233,7 +278,7 @@ class CloakGoogleProvider(SearchProvider):
                 )
                 if offset > 0:
                     google_url += f"&start={offset}"
-                    
+
                 logger.info("CloakGoogle: searching '%s' (offset=%d)", keyword, offset)
 
                 await page.goto(
@@ -279,10 +324,10 @@ class CloakGoogleProvider(SearchProvider):
                 # Extract URLs from search results
                 new_urls = await self._parse_serp(page, limit - len(urls))
                 urls.extend(new_urls)
-                
+
                 if not new_urls or len(urls) >= limit:
                     break
-                    
+
                 # Short delay between pagination requests
                 if offset + page_size < limit:
                     await asyncio.sleep(random.uniform(1.5, 3.0))
@@ -319,7 +364,7 @@ class CloakGoogleProvider(SearchProvider):
                 pass
 
     async def _parse_serp(self, page, limit: int) -> list[str]:
-        """Parse Google SERP to extract organic result URLs."""
+        """Parse Google SERP to extract organic result URLs and extract prices if present."""
         urls: list[str] = []
         seen_base: set[str] = set()  # dedup by scheme+host+path
 
@@ -344,8 +389,36 @@ class CloakGoogleProvider(SearchProvider):
             if len(urls) >= limit:
                 break
             try:
-                href = await title_links.nth(i).get_attribute("href")
-                _add_url(_extract_real_url(href))
+                link_el = title_links.nth(i)
+                href = await link_el.get_attribute("href")
+                url = _extract_real_url(href)
+                if not url:
+                    continue
+                
+                # Try to locate the enclosing parent result block
+                # Usually div.tF2Cxc or div.g or div.MjjYud
+                xpath_sel = (
+                    "./ancestor::div["
+                    "contains(@class, 'tF2Cxc') or "
+                    "contains(@class, 'g') or "
+                    "contains(@class, 'MjjYud')"
+                    "][1]"
+                )
+                parent_block = link_el.locator(f"xpath={xpath_sel}")
+                
+                price = None
+                if await parent_block.count() > 0:
+                    inner_html = await parent_block.inner_html()
+                    price = _extract_price_from_snippet(inner_html)
+                
+                added = _add_url(url)
+                if added and price:
+                    SerpPriceRegistry.set(url, price, f"Google SERP: {price} ₫")
+                    logger.info(
+                        "CloakGoogle: extracted price %s from title block for %s",
+                        price,
+                        url,
+                    )
             except Exception:
                 continue
 
@@ -357,10 +430,25 @@ class CloakGoogleProvider(SearchProvider):
                 if len(urls) >= limit:
                     break
                 try:
-                    link = result_divs.nth(i).locator("a[href]").first
+                    div_el = result_divs.nth(i)
+                    link = div_el.locator("a[href]").first
                     if await link.count():
                         href = await link.get_attribute("href")
-                        _add_url(_extract_real_url(href))
+                        url = _extract_real_url(href)
+                        if not url:
+                            continue
+                        
+                        inner_html = await div_el.inner_html()
+                        price = _extract_price_from_snippet(inner_html)
+                        
+                        added = _add_url(url)
+                        if added and price:
+                            SerpPriceRegistry.set(url, price, f"Google SERP (div.g): {price} ₫")
+                            logger.info(
+                                "CloakGoogle: extracted price %s from div.g for %s",
+                                price,
+                                url,
+                            )
                 except Exception:
                     continue
 

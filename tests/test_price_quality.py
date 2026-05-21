@@ -75,3 +75,38 @@ def test_detect_outlier_needs_at_least_3_prices():
     ]
     outliers = _detect_outlier_results(results)
     assert len(outliers) == 0
+
+
+def test_category_mismatch_detection():
+    from price_crawler.extractors.pipeline import check_category_mismatch
+
+    # Same category / exact matches
+    assert (
+        check_category_mismatch("Máy in Canon LBP 2900", "Máy in LBP 2900 chính hãng", "Canon 2900")
+        == ""
+    )
+    assert (
+        check_category_mismatch(
+            "CPU Intel Pentium G2020", "Chip intel G2020 socket 1155", "Intel G2020"
+        )
+        == ""
+    )
+
+    # Category crossovers
+    # Keyword: printer/may in, page: CPU/chip
+    assert (
+        check_category_mismatch("CPU Intel Pentium G2020", "Chip Pentium G2020", "may in g2020")
+        == "⚠ Có thể sai sản phẩm"
+    )
+    assert (
+        check_category_mismatch(
+            "Máy in phun màu Canon Pixma G2020", "Máy in Canon G2020", "intel g2020"
+        )
+        == "⚠ Có thể sai sản phẩm"
+    )
+
+    # Missing model/keyword code
+    assert (
+        check_category_mismatch("Máy in Canon LBP 6030", "Máy in laser Canon", "Canon LBP 2900")
+        == "⚠ Có thể sai sản phẩm"
+    )

@@ -175,3 +175,43 @@ def test_delete_domain_removes_learned_knowledge(tmp_path):
         assert repo.get_search_patterns("shop.test") == []
     finally:
         repo.close()
+
+
+def test_blocked_domains(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        assert repo.get_blocked_domains() == []
+        assert not repo.is_domain_blocked("lahacopier.vn")
+
+        repo.add_blocked_domain("lahacopier.vn", "not useful")
+        repo.add_blocked_domain("https://www.google.com/test", "google too")
+
+        assert "lahacopier.vn" in repo.get_blocked_domains()
+        assert "google.com" in repo.get_blocked_domains()
+
+        assert repo.is_domain_blocked("lahacopier.vn")
+        assert repo.is_domain_blocked("www.lahacopier.vn")
+        assert repo.is_domain_blocked("sub.lahacopier.vn")
+        assert repo.is_domain_blocked("google.com")
+        assert repo.is_domain_blocked("https://google.com/foo")
+
+        repo.remove_blocked_domain("lahacopier.vn")
+        assert not repo.is_domain_blocked("lahacopier.vn")
+        assert repo.is_domain_blocked("google.com")
+    finally:
+        repo.close()
+
+
+def test_domain_filter_respects_blacklist(tmp_path):
+    from price_crawler.search import domain_filter
+
+    repo = DomainKnowledgeRepository(tmp_path / "knowledge.sqlite3")
+    domain_filter._SHARED_REPO = repo
+    try:
+        assert domain_filter.is_product_url("https://lahacopier.vn/canon-2900")
+        repo.add_blocked_domain("lahacopier.vn", "test block")
+        assert not domain_filter.is_product_url("https://lahacopier.vn/canon-2900")
+        assert not domain_filter.is_product_url("https://sub.lahacopier.vn/canon-2900")
+    finally:
+        domain_filter._SHARED_REPO = None
+        repo.close()

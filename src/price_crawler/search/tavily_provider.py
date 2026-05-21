@@ -93,7 +93,7 @@ class TavilyProvider(SearchProvider):
             # Search in both Vietnamese and English for broader coverage
             body: dict = {
                 "api_key": key,
-                "query": f'"{keyword}" giá',
+                "query": f'{keyword} giá',
                 "search_depth": "basic",
                 "max_results": min(limit + 5, 15),  # over-fetch to compensate for filtering
             }
@@ -124,6 +124,31 @@ class TavilyProvider(SearchProvider):
                     if not _is_product_url(url):
                         logger.debug("Filtered non-product URL: %s", url)
                         continue
+
+                    # Extract price from Tavily snippet
+                    snippet = result.get("content", "")
+                    title = result.get("title", "")
+                    if snippet or title:
+                        try:
+                            from price_crawler.search.base import SerpPriceRegistry
+                            from price_crawler.search.cloak_google import (
+                                _extract_price_from_snippet,
+                            )
+                            combined = f"{title} | {snippet}"
+                            price = _extract_price_from_snippet(combined)
+                            if price:
+                                SerpPriceRegistry.set(url, price, f"Tavily SERP: {price} ₫")
+                                logger.info(
+                                    "Tavily: extracted price %s from snippet for %s",
+                                    price,
+                                    url,
+                                )
+                        except Exception:
+                            logger.debug(
+                                "Failed to extract price from Tavily result",
+                                exc_info=True,
+                            )
+
                     urls.append(url)
                     if len(urls) >= limit:
                         break

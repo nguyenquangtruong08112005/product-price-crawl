@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 
 import httpx
 
@@ -36,7 +37,11 @@ def _is_challenge_page(html: str) -> bool:
 
 
 async def extract_price_http(
-    url: str, *, timeout_s: float | None = None, keyword: str = ""
+    url: str,
+    *,
+    timeout_s: float | None = None,
+    keyword: str = "",
+    metadata: dict[str, Any] | None = None,
 ) -> str | None:
     """Try to extract a price using plain HTTP + extraction pipeline.
 
@@ -82,7 +87,7 @@ async def extract_price_http(
             return None
 
         # Unified extraction pipeline: extruct → trafilatura → smart scan
-        price = extract_price_from_html(html, url=url, keyword=keyword)
+        price = extract_price_from_html(html, url=url, keyword=keyword, metadata=metadata)
         if price:
             logger.info("HTTP price=%s url=%s", price, url)
             return price

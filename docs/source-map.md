@@ -118,6 +118,15 @@ Open search mode:
   generic `Website 1..N` columns, while domain runs use the entered website names
   as column titles. Large inputs show a preflight confirmation before the worker
   process starts.
+- `helpers.py`: UI constants and pure helper functions for table column mapping,
+  settings parsing, export path defaults, large-batch warnings, file opening,
+  and activity-message normalization.
+- `settings_dialog.py`: settings popup for open-search target count, candidate
+  limit, crawl speed, keyword concurrency, outlier thresholds, and Excel export
+  defaults.
+- `worker.py`: multiprocessing crawl worker entrypoint and safe queue event
+  publishing. The UI imports this callable so the heavy crawl process stays out
+  of Tk's event loop.
 - `resources.py`: optional `psutil`-backed app/browser CPU and RAM monitor.
 
 ### `services/`
@@ -143,6 +152,12 @@ Open search mode:
     persistent profile mode force it to 1.
   - Saves keyword results incrementally to the SQLite results store; Excel is
     explicit user-triggered export only.
+- `quality.py`: shared result quality gate helpers: displayable-result checks,
+  numeric-price checks, rejection reasons, and visible failure rows.
+- `url_filter.py`: open-search URL identity, tracking-query de-duplication,
+  junk/accessory URL filtering, and candidate/listing URL ranking.
+- `outliers.py`: open-search peer-median outlier detection used before
+  replacement searches.
 
 ### `search/`
 
@@ -188,6 +203,12 @@ CloakGoogleProvider -> GoogleCSEProvider -> TavilyProvider -> DuckDuckGoProvider
 - `cloak.py`: CloakBrowser-backed page fetch/price extraction.
 - `price.py`: Playwright page-level extraction fallback and legacy helpers.
 - `pipeline.py`: unified deterministic HTML extraction waterfall.
+- `dom_price.py`: primary product DOM price extraction, explicit `data-price`
+  extraction, contact/discontinued detection, and final price validation.
+- `dom_utils.py`: shared product-detail DOM helpers, non-primary section
+  pruning, primary scope scoring, title/text normalization helpers.
+- `structured_data.py`: JSON-LD, microdata/OpenGraph, DOM `itemprop="price"`,
+  and Odoo tracking-data extraction strategies used by the pipeline.
 - `smart_scanner.py`: site-agnostic visible text price scanner.
 - `listing.py`: parses product cards, URLs, and visible listing prices from
   rendered/search listing HTML before detail pages are opened.

@@ -1,4 +1,5 @@
 from price_crawler.ui import app
+from price_crawler.ui import helpers as ui_helpers
 
 
 def test_default_export_path_is_deterministic(tmp_path):
@@ -17,9 +18,7 @@ def test_default_export_folder_prefers_saved_setting(tmp_path):
 
 
 def test_activity_formatter_keeps_user_facing_messages():
-    assert app._activity_from_worker_message("Processing 2/5: 7640dw") == (
-        "Đang xử lý 2/5: 7640dw"
-    )
+    assert app._activity_from_worker_message("Processing 2/5: 7640dw") == ("Đang xử lý 2/5: 7640dw")
     assert app._activity_from_worker_message("Wrote Excel row for: 7640dw (10.1s)") == (
         "Hoàn tất keyword: 7640dw"
     )
@@ -57,21 +56,34 @@ def test_domain_slot_index_accepts_dynamic_result_count():
 
 def test_settings_helpers_clamp_table_result_count():
     settings = {"open_search_target_results": "99"}
-    assert app._settings_int(
-        settings,
-        "open_search_target_results",
-        5,
-        minimum=1,
-        maximum=10,
-    ) == 10
+    assert (
+        app._settings_int(
+            settings,
+            "open_search_target_results",
+            5,
+            minimum=1,
+            maximum=10,
+        )
+        == 10
+    )
 
 
 def test_keyword_concurrency_label_mapping():
-    assert app._keyword_concurrency_label("auto") == app.KEYWORD_CONCURRENCY_AUTO_LABEL
-    assert app._keyword_concurrency_label("3") == "3"
-    assert app._keyword_concurrency_label("invalid") == app.KEYWORD_CONCURRENCY_AUTO_LABEL
-    assert app._keyword_concurrency_setting_from_label(app.KEYWORD_CONCURRENCY_AUTO_LABEL) == "auto"
-    assert app._keyword_concurrency_setting_from_label("4") == "4"
+    assert (
+        ui_helpers._keyword_concurrency_label("auto") == ui_helpers.KEYWORD_CONCURRENCY_AUTO_LABEL
+    )
+    assert ui_helpers._keyword_concurrency_label("3") == "3"
+    assert (
+        ui_helpers._keyword_concurrency_label("invalid")
+        == ui_helpers.KEYWORD_CONCURRENCY_AUTO_LABEL
+    )
+    assert (
+        ui_helpers._keyword_concurrency_setting_from_label(
+            ui_helpers.KEYWORD_CONCURRENCY_AUTO_LABEL
+        )
+        == "auto"
+    )
+    assert ui_helpers._keyword_concurrency_setting_from_label("4") == "4"
 
 
 def test_large_batch_concurrency_confirmation_only_for_manual_open_search():

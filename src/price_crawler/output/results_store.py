@@ -144,9 +144,7 @@ class CrawlResultStore:
         self._conn.commit()
 
     def load_setting(self, key: str, default: str | None = None) -> str | None:
-        row = self._conn.execute(
-            "SELECT value FROM app_settings WHERE key = ?", (key,)
-        ).fetchone()
+        row = self._conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
 
     def load_all_settings(self) -> dict[str, str]:
@@ -708,8 +706,7 @@ class CrawlResultStore:
 
     def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
         existing = {
-            str(row["name"])
-            for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            str(row["name"]) for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
         }
         for name, ddl in columns.items():
             if name not in existing:
@@ -764,9 +761,7 @@ def _matches_query(row: tuple[int, KeywordResult], query: ResultQuery) -> bool:
     if query.domain:
         domain = query.domain.lower().removeprefix("www.")
         items = [
-            item
-            for item in items
-            if result_domain(item).lower().removeprefix("www.") == domain
+            item for item in items if result_domain(item).lower().removeprefix("www.") == domain
         ]
         if not items:
             return False

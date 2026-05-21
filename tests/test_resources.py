@@ -46,4 +46,3 @@ def test_resource_status_warns_for_high_browser_memory():
 def test_missing_resource_snapshot_is_not_scary():
     assert resource_user_status(None) == "Hiệu năng: chưa có dữ liệu chi tiết"
     assert "Chưa có dữ liệu hiệu năng" in resource_detail_text(None)
-

@@ -138,3 +138,30 @@ class ProviderChain:
                 continue
 
         logger.warning("All providers exhausted for '%s'", keyword)
+
+
+class SerpPriceRegistry:
+    """In-memory cache for prices extracted directly from Search Engine Results Pages (SERP).
+    
+    This registry stores extracted price values paired with their source evidence text
+    during search page parsing. The crawler pipeline reads from this registry to skip
+    fetching target domain product pages when the price has already been parsed.
+    """
+    # Maps URL -> (price_digits_str, evidence_text)
+    _prices: dict[str, tuple[str, str]] = {}
+
+    @classmethod
+    def set(cls, url: str, price: str, evidence: str) -> None:
+        """Store the price for a URL."""
+        cls._prices[url] = (price, evidence)
+
+    @classmethod
+    def get(cls, url: str) -> tuple[str, str] | None:
+        """Retrieve the stored price and evidence for a URL, if available."""
+        return cls._prices.get(url)
+
+    @classmethod
+    def clear(cls) -> None:
+        """Reset the registry to prevent cross-run query pollution."""
+        cls._prices.clear()
+

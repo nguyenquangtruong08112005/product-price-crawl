@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
@@ -51,7 +52,7 @@ from price_crawler.extractors.price import extract_price
 from price_crawler.output.excel import ExcelWriter
 from price_crawler.output.results_store import CrawlResultStore
 from price_crawler.search import build_provider_chain
-from price_crawler.search.base import ProviderChain
+from price_crawler.search.base import ProviderChain, SerpPriceRegistry
 from price_crawler.search.site_search import SiteSearchProvider
 
 ProgressCallback = Callable[[str], None]
@@ -77,6 +78,7 @@ async def run_crawl_job(
     on_keyword_result: KeywordResultCallback | None = None,
 ) -> list[KeywordResult]:
     keywords = parse_keywords(raw_keywords)
+    SerpPriceRegistry.clear()
     domains = parse_domains(raw_domains) if raw_domains.strip() else []
     if not keywords:
         raise ValueError("Please enter at least one keyword.")
@@ -552,6 +554,7 @@ async def _extract_results_from_listing(
                 session,
                 browser,
                 cloak,
+                keyword=keyword,
             )
             results.append(result)
 
@@ -610,10 +613,27 @@ async def _extract_product_price(
         session is not None,
         cloak.available,
     )
+    
+    # Check SerpPriceRegistry first
+    serp_data = SerpPriceRegistry.get(url)
+    if serp_data:
+        price, evidence = serp_data
+        logger.info("EXTRACT_SERP_CACHE_HIT url=%s price=%s", url, price)
+        return CrawlResult(
+            url=url,
+            price=price,
+            status=STATUS_OK,
+            evidence=evidence,
+            confidence=0.85,
+        )
+
+    metadata = {"warning": ""}
     try:
         # ① HTTP first — fast, no browser overhead
         logger.info("Extracting price (HTTP). url=%s", url)
-        price = await extract_price_http(url, timeout_s=http_timeout_s, keyword=keyword)
+        price = await extract_price_http(
+            url, timeout_s=http_timeout_s, keyword=keyword, metadata=metadata
+        )
         if price:
             logger.info(
                 "EXTRACT_STAGE_OK stage=http url=%s price=%s elapsed_s=%.2f",
@@ -622,7 +642,9 @@ async def _extract_product_price(
                 time.perf_counter() - started_at,
             )
             return set_price_evidence(
-                CrawlResult(url=url, price=price, status=STATUS_OK),
+                CrawlResult(
+                    url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+                ),
                 evidence="http_product_page",
                 confidence=0.9,
             )
@@ -634,12 +656,17 @@ async def _extract_product_price(
                 url,
                 time.perf_counter() - started_at,
             )
-            return CrawlResult(url=url, price=PRICE_NOT_FOUND, status=STATUS_NOT_FOUND)
+            return CrawlResult(
+                url=url,
+                price=PRICE_NOT_FOUND,
+                status=STATUS_NOT_FOUND,
+                warning=metadata.get("warning", ""),
+            )
 
         # ② DomainPage session — reuses existing tab (no new tab)
         if session is not None:
             logger.info("EXTRACT_STAGE_START stage=session url=%s", url)
-            price = await session.extract_price(url, keyword=keyword)
+            price = await session.extract_price(url, keyword=keyword, metadata=metadata)
             if price:
                 logger.info(
                     "EXTRACT_STAGE_OK stage=session url=%s price=%s elapsed_s=%.2f",
@@ -648,7 +675,9 @@ async def _extract_product_price(
                     time.perf_counter() - started_at,
                 )
                 return set_price_evidence(
-                    CrawlResult(url=url, price=price, status=STATUS_OK),
+                    CrawlResult(
+                        url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+                    ),
                     evidence="browser_session_product_page",
                     confidence=0.85,
                 )
@@ -657,7 +686,9 @@ async def _extract_product_price(
         # ③ CloakBrowser single-shot — opens new tab
         if cloak.available:
             logger.info("EXTRACT_STAGE_START stage=cloak url=%s", url)
-            price = await cloak.extract_price(url, timeout_s=http_timeout_s, keyword=keyword)
+            price = await cloak.extract_price(
+                url, timeout_s=http_timeout_s, keyword=keyword, metadata=metadata
+            )
             if price:
                 logger.info(
                     "EXTRACT_STAGE_OK stage=cloak url=%s price=%s elapsed_s=%.2f",
@@ -666,7 +697,9 @@ async def _extract_product_price(
                     time.perf_counter() - started_at,
                 )
                 return set_price_evidence(
-                    CrawlResult(url=url, price=price, status=STATUS_OK),
+                    CrawlResult(
+                        url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+                    ),
                     evidence="cloak_product_page",
                     confidence=0.8,
                 )
@@ -676,7 +709,9 @@ async def _extract_product_price(
         logger.info("EXTRACT_STAGE_START stage=playwright url=%s", url)
 
         async def extract_task(page):
-            return await extract_price(page, url, timeout_s=http_timeout_s, keyword=keyword)
+            return await extract_price(
+                page, url, timeout_s=http_timeout_s, keyword=keyword, metadata=metadata
+            )
 
         price = await browser.with_page(
             extract_task,
@@ -704,7 +739,7 @@ async def _extract_product_price(
             time.perf_counter() - started_at,
         )
         return set_price_evidence(
-            CrawlResult(url=url, price=price, status=status),
+            CrawlResult(url=url, price=price, status=status, warning=metadata.get("warning", "")),
             evidence="playwright_product_page",
             confidence=0.75 if status == STATUS_OK else 0.0,
         )
@@ -958,6 +993,7 @@ async def _try_candidates_parallel(
                         cloak,
                         allow_browser_fallback=allow_browser_fallback,
                         http_timeout_s=http_timeout_s,
+                        keyword=keyword,
                     ),
                     timeout=candidate_timeout_s,
                 )
@@ -1215,9 +1251,9 @@ async def _search_with_quality_gate(
             continue
         provider_valid_count = 0
         provider_attempted = 0
-        ranked_candidates = [
-            url for url in ranked if _url_identity_key(url) not in seen_urls
-        ][:candidate_limit]
+        ranked_candidates = [url for url in ranked if _url_identity_key(url) not in seen_urls][
+            :candidate_limit
+        ]
         if not ranked_candidates:
             logger.info(
                 "Provider %s has no unseen URL candidates for keyword=%s",
@@ -1862,6 +1898,14 @@ async def _crawl_one_open_search_keyword(
 # ------------------------------------------------------------------
 
 
+def remove_accents(text: str) -> str:
+    """Remove Vietnamese accents and convert to lowercase."""
+    decomposed = unicodedata.normalize("NFD", text)
+    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    ascii_text = ascii_text.replace("\u0111", "d").replace("\u0110", "D")
+    return ascii_text.lower()
+
+
 def _rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
     """Rank candidate URLs by product-likelihood, best first.
 
@@ -1872,19 +1916,21 @@ def _rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
     if not clean_urls:
         return []
 
-    kw_tokens = [t for t in keyword.lower().strip().split() if t]
+    keyword_norm = remove_accents(keyword)
+    kw_tokens = [t for t in keyword_norm.split() if t]
     scored: list[tuple[int, str]] = []
 
     for url in clean_urls:
         try:
             path = unquote(urlparse(url).path).lower()
+            path_norm = remove_accents(path)
         except Exception:
             scored.append((0, url))
             continue
 
         score = 0
         # If all keyword tokens are in the path, give a base score
-        if all(token in path for token in kw_tokens):
+        if all(token in path_norm for token in kw_tokens):
             score += 50
             slug = path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
             # Prefer shorter, more specific slugs
@@ -1962,11 +2008,15 @@ def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
 
     filtered: list[str] = []
 
+    keyword_norm = remove_accents(keyword)
+    kw_tokens = [t for t in keyword_norm.split() if t]
+
     for url in urls:
         try:
             parsed = urlparse(url)
             path = unquote(parsed.path).lower()
             searchable_url = unquote(f"{parsed.hostname or ''}{parsed.path}?{parsed.query}").lower()
+            searchable_url_norm = remove_accents(searchable_url)
         except Exception:
             logger.info("SEARCH_FILTER_SKIP url=%s reason=parse_error keyword=%s", url, keyword)
             continue
@@ -1981,40 +2031,39 @@ def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
             continue
 
         # Check keyword presence and prevent model mismatch (e.g., m211d vs m211dw)
-        kw_tokens = [t for t in keyword.lower().strip().split() if t]
         if kw_tokens:
             has_all_tokens = True
             is_mismatch = False
-            
+
             for token in kw_tokens:
-                if token not in searchable_url:
+                if token not in searchable_url_norm:
                     has_all_tokens = False
                     break
-                    
+
                 # Strict model variant check: If a token contains numbers (like m211d),
                 # it should NOT be immediately followed by another letter/digit in the URL
                 # otherwise it's a different variant (like m211dw).
                 if any(c.isdigit() for c in token):
-                    # Find all occurrences of token in searchable_url
+                    # Find all occurrences of token in searchable_url_norm
                     start = 0
                     token_mismatched_everywhere = True
                     while True:
-                        idx = searchable_url.find(token, start)
+                        idx = searchable_url_norm.find(token, start)
                         if idx == -1:
                             break
-                        
+
                         next_char_idx = idx + len(token)
-                        if next_char_idx < len(searchable_url):
-                            next_char = searchable_url[next_char_idx]
+                        if next_char_idx < len(searchable_url_norm):
+                            next_char = searchable_url_norm[next_char_idx]
                             # If followed by a-z or 0-9, it's a variant mismatch (e.g. m211d + w)
                             if next_char.isalnum():
                                 start = next_char_idx
                                 continue  # this occurrence is a mismatch, try to find another
-                        
+
                         # If we reach here, we found at least one occurrence that is NOT a mismatch
                         token_mismatched_everywhere = False
                         break
-                        
+
                     if token_mismatched_everywhere:
                         is_mismatch = True
                         break
@@ -2026,7 +2075,7 @@ def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
                     keyword,
                 )
                 continue
-                
+
             if is_mismatch:
                 logger.info(
                     "SEARCH_FILTER_SKIP url=%s reason=model_variant_mismatch keyword=%s",

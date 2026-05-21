@@ -227,6 +227,3 @@ def test_smart_scan_ignores_a4_model_conflict_on_printers():
     </body></html>
     """
     assert smart_scan_price(_make_soup(html), keyword="Brother MFC-B7810DW") == "7070000"
-
-
-

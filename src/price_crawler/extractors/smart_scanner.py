@@ -48,6 +48,8 @@ _PRICE_HINTS = frozenset(
         "product-price",
         "box-price",
         "pro-price",
+        "price-show",
+        "price_show",
     }
 )
 
@@ -155,17 +157,43 @@ _ID_CONTEXT_RE = re.compile(
 # Common paper sizes and specifications that shouldn't be treated as product model conflicts
 _IGNORED_MODEL_TOKENS = {
     # Paper sizes
-    "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9",
-    "b0", "b1", "b2", "b3", "b4", "b5", "b6",
-    "f4", "letter", "legal",
+    "a0",
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5",
+    "a6",
+    "a7",
+    "a8",
+    "a9",
+    "b0",
+    "b1",
+    "b2",
+    "b3",
+    "b4",
+    "b5",
+    "b6",
+    "f4",
+    "letter",
+    "legal",
     # Network/Wireless
-    "2g", "3g", "4g", "5g",
+    "2g",
+    "3g",
+    "4g",
+    "5g",
     # Dimensions/Tech/Graphics
-    "1d", "2d", "3d", "4k", "8k",
+    "1d",
+    "2d",
+    "3d",
+    "4k",
+    "8k",
     # Voltage/Power/Current
-    "12v", "24v", "110v", "220v",
+    "12v",
+    "24v",
+    "110v",
+    "220v",
 }
-
 
 
 @dataclass
@@ -325,7 +353,7 @@ def _is_spec_or_count_value(tag: Tag, raw: str) -> bool:
     # E.g. "50.000 trang", "50.000 tờ", "50000/trang", "50000 page", "50000 sheets"
     unit_pattern = re.compile(
         rf"(?:{pattern_str})\s*(?:/|\\|-|−)?\s*(?:trang|to|sheet|page|pages|ban\s*in|clicks?|san\s*pham|sp|pcs|cai|chiếc|chiec|gr|kg|ml|l|m|met|mét|cm|mm|in|inch|inches|w|hz|dpi|gb|mb|tb|user|users|ban\s*ve|phut|phút|dong\s*phuc|dongphuc|tui|hop|hộp|thùng|thung|lon|chai|cặp|cap|set|bộ|bo)\b",
-        re.IGNORECASE
+        re.IGNORECASE,
     )
 
     for nt in normalized_texts:
@@ -349,6 +377,17 @@ def _is_noise_candidate(tag: Tag, raw: str) -> bool:
         if raw_digits and len(raw_digits) <= 8:
             return True
 
+    # Landline phone with area code: (024) 3747.1575, (028)3747.1575
+    # These get parsed as 6-8 digit numbers that look like small prices.
+    _landline = tag.get_text(" ", strip=True) if hasattr(tag, "get_text") else ""
+    if re.search(r"\(\d{2,4}\)\s*\d{3,4}[.\-\s]\d{4}", _landline):
+        return True
+    # Also check the parent for landline context
+    if tag.parent and hasattr(tag.parent, "get_text"):
+        _parent_text = tag.parent.get_text(" ", strip=True)
+        if re.search(r"\(\d{2,4}\)\s*\d{3,4}[.\-\s]\d{4}", _parent_text):
+            return True
+
     if _DISCOUNT_ONLY_CONTEXT_RE.search(context) and not _has_price_sale_context(context):
         return True
 
@@ -359,7 +398,6 @@ def _is_noise_candidate(tag: Tag, raw: str) -> bool:
         return True
 
     return False
-
 
 
 def _has_price_sale_context(context: str) -> bool:
@@ -463,9 +501,10 @@ def _is_value_labeled_as_discount(text: str, val: int) -> bool:
         # Extract the text between label-end and value-start
         label_part = re.match(
             r"\b(?:tiet\s*kiem|tietkiem|giam|save|off|km|gift|voucher|coupon|uu\s*dai)\b",
-            m.group(), re.IGNORECASE,
+            m.group(),
+            re.IGNORECASE,
         )
-        gap = m.group()[label_part.end():]
+        gap = m.group()[label_part.end() :]
         # Remove the value itself from the gap
         gap_before_val = re.sub(rf"(?:{price_pattern})$", "", gap)
         # If another VND price sits in the gap, the label is for that other price
@@ -488,10 +527,7 @@ def _score_price_cluster(tag: Tag, value: int) -> float:
                     for raw in _VND_PRICE_RE.findall(text)
                     if (parsed := _parse_raw_price(raw)) is not None
                 ]
-                filtered_values = [
-                    v for v in values
-                    if not _is_value_labeled_as_discount(text, v)
-                ]
+                filtered_values = [v for v in values if not _is_value_labeled_as_discount(text, v)]
                 unique_values = sorted(set(filtered_values))
                 if 2 <= len(unique_values) <= 4:
                     if value == unique_values[0]:
@@ -553,6 +589,11 @@ def _is_strikethrough(tag: Tag) -> bool:
             return True
         # <del>, <s>, <strike> tags
         if hasattr(el, "name") and el.name in ("del", "s", "strike"):
+            return True
+        # CSS class indicating strikethrough (e.g. Bootstrap
+        # 'text-decoration-line-through' or custom 'line-through')
+        classes = " ".join(el.get("class", [])).lower() if el.get("class") else ""
+        if "line-through" in classes:
             return True
     return False
 
@@ -628,7 +669,7 @@ def _keyword_proximity_boost(tag: Tag, keyword: str) -> float:
 
     # 1. Walk up to check for conflicts (shallow search)
     curr = tag
-    for _level in range(4): # Check up to 3 parent levels (level 0, 1, 2, 3)
+    for _level in range(4):  # Check up to 3 parent levels (level 0, 1, 2, 3)
         if curr is None:
             break
         if curr.name in ("main", "body", "html"):
@@ -646,7 +687,8 @@ def _keyword_proximity_boost(tag: Tag, keyword: str) -> float:
                 # Ignore numeric tokens resembling prices (e.g. length >= 5 or starting with 0)
                 # and ignore purely numeric tokens <= 2 digits (e.g. 1, 2, 12, 24)
                 all_models = [
-                    m for m in all_models
+                    m
+                    for m in all_models
                     if not (m.isdigit() and (len(m) >= 5 or m.startswith("0") or len(m) <= 2))
                     and m not in _IGNORED_MODEL_TOKENS
                 ]

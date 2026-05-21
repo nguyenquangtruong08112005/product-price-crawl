@@ -167,6 +167,12 @@ CREATE TABLE IF NOT EXISTS product_url_patterns (
     FOREIGN KEY (domain) REFERENCES domain_profiles(domain)
 );
 
+CREATE TABLE IF NOT EXISTS blocked_domains (
+    domain              TEXT PRIMARY KEY,
+    reason              TEXT NOT NULL DEFAULT '',
+    blocked_at          TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_search_patterns_domain
     ON search_patterns(domain);
 CREATE INDEX IF NOT EXISTS idx_crawl_observations_domain_keyword
@@ -544,6 +550,77 @@ class DomainKnowledgeRepository:
             (domain,),
         ).fetchall()
         return [self._row_to_product_url_pattern(r) for r in rows]
+
+    # ── Blocked Domains ──
+
+    def add_blocked_domain(self, domain: str, reason: str = "") -> None:
+        """Add a domain to the blacklist. Stored as normalized domain."""
+        from price_crawler.core.input_parser import normalize_domain
+
+        norm = normalize_domain(domain)
+        conn = self._get_conn()
+        conn.execute(
+            """
+            INSERT INTO blocked_domains (domain, reason, blocked_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(domain) DO UPDATE SET
+                reason = excluded.reason,
+                blocked_at = excluded.blocked_at
+            """,
+            (norm, reason, _now_iso()),
+        )
+        conn.commit()
+
+    def remove_blocked_domain(self, domain: str) -> None:
+        """Remove a domain from the blacklist."""
+        from price_crawler.core.input_parser import normalize_domain
+
+        try:
+            norm = normalize_domain(domain)
+        except ValueError:
+            norm = domain.strip().lower()
+        conn = self._get_conn()
+        conn.execute(
+            "DELETE FROM blocked_domains WHERE domain = ?",
+            (norm,),
+        )
+        conn.commit()
+
+    def get_blocked_domains(self) -> list[str]:
+        """Get all blocked domains, ordered alphabetically."""
+        conn = self._get_conn()
+        rows = conn.execute("SELECT domain FROM blocked_domains ORDER BY domain").fetchall()
+        return [r["domain"] for r in rows]
+
+    def is_domain_blocked(self, domain: str) -> bool:
+        """Check if a domain or its parent domains are blocked."""
+        from price_crawler.core.input_parser import normalize_domain
+
+        try:
+            norm = normalize_domain(domain)
+        except ValueError:
+            norm = domain.strip().lower()
+
+        # Check exact match
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT 1 FROM blocked_domains WHERE domain = ? LIMIT 1",
+            (norm,),
+        ).fetchone()
+        if row is not None:
+            return True
+
+        # Check parents
+        parts = norm.split(".")
+        for i in range(1, len(parts)):
+            parent = ".".join(parts[i:])
+            row = conn.execute(
+                "SELECT 1 FROM blocked_domains WHERE domain = ? LIMIT 1",
+                (parent,),
+            ).fetchone()
+            if row is not None:
+                return True
+        return False
 
     # ── Bulk / Utility ──
 

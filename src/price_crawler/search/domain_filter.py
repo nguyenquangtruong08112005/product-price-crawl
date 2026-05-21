@@ -64,6 +64,21 @@ EXCLUDED_DOMAINS = frozenset(
 )
 
 
+_SHARED_REPO = None
+
+
+def _get_repo():
+    global _SHARED_REPO
+    if _SHARED_REPO is None:
+        try:
+            from price_crawler.domain.knowledge import DomainKnowledgeRepository
+
+            _SHARED_REPO = DomainKnowledgeRepository()
+        except Exception:
+            pass
+    return _SHARED_REPO
+
+
 def is_product_url(url: str) -> bool:
     """Return True if *url* points to a potential e-commerce product page.
 
@@ -83,5 +98,14 @@ def is_product_url(url: str) -> bool:
         parent = ".".join(parts[i:])
         if parent in EXCLUDED_DOMAINS:
             return False
+
+    # Check database blacklist
+    repo = _get_repo()
+    if repo is not None:
+        try:
+            if repo.is_domain_blocked(host):
+                return False
+        except Exception:
+            pass
 
     return True

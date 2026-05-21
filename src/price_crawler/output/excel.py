@@ -46,9 +46,7 @@ class ExcelWriter:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.max_results_per_keyword = max(1, max_results_per_keyword)
         self.summary_domains = [
-            domain.lower().removeprefix("www.")
-            for domain in (summary_domains or [])
-            if domain
+            domain.lower().removeprefix("www.") for domain in (summary_domains or []) if domain
         ][: self.max_results_per_keyword]
         self._max_cols = 0  # tracks widest row seen so far
         self._init_workbook()
@@ -110,11 +108,7 @@ class ExcelWriter:
         """
         # Determine widest row
         max_cols = max(
-            (
-                len(self._limit_results(r))
-                for r in results_matrix.values()
-                if r
-            ),
+            (len(self._limit_results(r)) for r in results_matrix.values() if r),
             default=self._initial_cols,
         )
         max_cols = max(max_cols, self._initial_cols)
@@ -263,6 +257,7 @@ def _autosize_columns(
 def _set_col_width(ws: Worksheet, col_idx: int, width: int) -> None:
     """Set column width by 1-based index (handles AA, AB, etc.)."""
     from openpyxl.utils import get_column_letter
+
     letter = get_column_letter(col_idx)
     ws.column_dimensions[letter].width = width
 

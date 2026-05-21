@@ -22,15 +22,30 @@ from price_crawler.core.models import (
 from price_crawler.search.base import ProviderChain, SearchProvider
 from price_crawler.services.crawl import (
     _extract_results_from_listing,
-    _has_numeric_price,
-    _is_displayable_result,
-    _rank_candidate_urls,
-    _rank_listing_candidate_urls,
-    _rejection_reason,
     _search_with_quality_gate,
     _try_candidates,
     _try_candidates_parallel,
-    _url_identity_key,
+)
+from price_crawler.services.quality import (
+    has_numeric_price as _has_numeric_price,
+)
+from price_crawler.services.quality import (
+    is_displayable_result as _is_displayable_result,
+)
+from price_crawler.services.quality import (
+    rejection_reason as _rejection_reason,
+)
+from price_crawler.services.url_filter import (
+    filter_search_urls as _filter_google_urls,
+)
+from price_crawler.services.url_filter import (
+    rank_candidate_urls as _rank_candidate_urls,
+)
+from price_crawler.services.url_filter import (
+    rank_listing_candidate_urls as _rank_listing_candidate_urls,
+)
+from price_crawler.services.url_filter import (
+    url_identity_key as _url_identity_key,
 )
 
 # ── _is_displayable_result ──────────────────────────────────────────
@@ -200,6 +215,30 @@ def test_rank_listing_candidate_keeps_same_domain_category_without_keyword():
     ranked = _rank_listing_candidate_urls("7810dw", urls, "hacom.vn")
 
     assert ranked == ["https://hacom.vn/may-in-laser"]
+
+
+def test_rank_accent_insensitive_vietnamese():
+    urls = [
+        "https://phongvu.vn/may-in-phun-mau-canon-pixma-g3020--s210300185",
+        "https://hacom.vn/may-in-phun-mau-canon-pixma-g3020",
+        "https://shop.test/unrelated-item",
+    ]
+    ranked = _rank_candidate_urls("máy in Canon G3020", urls)
+    assert len(ranked) == 2
+    assert "phongvu.vn" in ranked[0]
+    assert "hacom.vn" in ranked[1]
+
+
+def test_filter_accent_insensitive_vietnamese():
+    urls = [
+        "https://phucanh.vn/may-in-phun-mau-da-nang-canon-pixma-g3020.html",
+        "https://dinhvangcomputer.vn/san-pham/may-in-phun-mau-canon-pixma-g3020/",
+        "https://shop.test/some-other-slug",
+    ]
+    filtered = _filter_google_urls("máy in Canon G3020", urls)
+    assert len(filtered) == 2
+    assert "phucanh.vn" in filtered[0]
+    assert "dinhvangcomputer.vn" in filtered[1]
 
 
 # ── _try_candidates ───────────────────────────────────────────────
@@ -502,15 +541,11 @@ def test_has_numeric_price():
     assert _has_numeric_price(CrawlResult(url="u", price="call 123", status=STATUS_OK)) is False
 
     # Blocked/Error should NOT have numeric price
-    assert _has_numeric_price(
-        CrawlResult(url="u", price="3990000", status=STATUS_BLOCKED)
-    ) is False
-    assert _has_numeric_price(
-        CrawlResult(url="u", price="3990000", status=STATUS_ERROR)
-    ) is False
-    assert _has_numeric_price(
-        CrawlResult(url="u", price=PRICE_NOT_FOUND, status=STATUS_OK)
-    ) is False
+    assert _has_numeric_price(CrawlResult(url="u", price="3990000", status=STATUS_BLOCKED)) is False
+    assert _has_numeric_price(CrawlResult(url="u", price="3990000", status=STATUS_ERROR)) is False
+    assert (
+        _has_numeric_price(CrawlResult(url="u", price=PRICE_NOT_FOUND, status=STATUS_OK)) is False
+    )
 
 
 def test_try_candidates_does_not_stop_early_for_contact():
@@ -529,6 +564,7 @@ def test_try_candidates_does_not_stop_early_for_contact():
         return res
 
     import price_crawler.services.crawl as crawl_module
+
     original = crawl_module._extract_product_price
 
     try:
@@ -575,6 +611,7 @@ def test_try_candidates_parallel_does_not_stop_early_for_contact():
         return res
 
     import price_crawler.services.crawl as crawl_module
+
     original = crawl_module._extract_product_price
 
     try:
@@ -589,7 +626,7 @@ def test_try_candidates_parallel_does_not_stop_early_for_contact():
                 cloak=object(),
                 progress=None,
                 min_valid=1,
-                candidate_concurrency=1, # sequential inside parallel implementation
+                candidate_concurrency=1,  # sequential inside parallel implementation
             )
         )
 
@@ -598,3 +635,47 @@ def test_try_candidates_parallel_does_not_stop_early_for_contact():
     finally:
         crawl_module._extract_product_price = original
 
+
+def test_try_candidates_parallel_passes_keyword_to_extractor():
+    seen_keywords: list[str] = []
+
+    async def fake_extract(url, *_args, **kwargs):
+        await asyncio.sleep(0.01)
+        seen_keywords.append(kwargs.get("keyword"))
+        return CrawlResult(url=url, price="3990000", status=STATUS_OK)
+
+    import price_crawler.services.crawl as crawl_module
+
+    original = crawl_module._extract_product_price
+
+    try:
+        crawl_module._extract_product_price = fake_extract
+
+        results = asyncio.run(
+            _try_candidates_parallel(
+                ["https://a.test/p1", "https://a.test/p2"],
+                keyword="246dw",
+                session=None,
+                browser=object(),
+                cloak=object(),
+                progress=None,
+                min_valid=2,
+                candidate_concurrency=2,
+            )
+        )
+
+        assert len(results) == 2
+        assert seen_keywords == ["246dw", "246dw"]
+    finally:
+        crawl_module._extract_product_price = original
+
+
+def test_filter_google_urls_rejects_driver_download_pages():
+    urls = [
+        "https://inkdtex.com/download-driver/drivers-cai-dat-may-in-hp-laserjet-pro-m404dn.html",
+        "https://shop.test/may-in-hp-laserjet-pro-m404dn",
+    ]
+
+    assert _filter_google_urls("m404dn", urls) == [
+        "https://shop.test/may-in-hp-laserjet-pro-m404dn"
+    ]
