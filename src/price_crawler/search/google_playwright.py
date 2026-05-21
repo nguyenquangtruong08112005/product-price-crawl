@@ -125,58 +125,6 @@ def build_query(keyword: str, domain: str | None = None) -> str:
     return f'{keyword} site:{normalize_domain(domain)}'
 
 
-def extract_price_from_cse_item(item: dict) -> str | None:
-    """Extract price from Google CSE API item pagemap or snippet."""
-    pagemap = item.get("pagemap", {})
-    
-    # 1. Check offer
-    for offer in pagemap.get("offer", []):
-        price = offer.get("price")
-        if price:
-            clean = re.sub(r"[^\d]", "", str(price))
-            try:
-                val = int(clean)
-                if 10000 <= val <= 250000000:
-                    return str(val)
-            except ValueError:
-                pass
-                
-    # 2. Check product
-    for product in pagemap.get("product", []):
-        price = product.get("price")
-        if price:
-            clean = re.sub(r"[^\d]", "", str(price))
-            try:
-                val = int(clean)
-                if 10000 <= val <= 250000000:
-                    return str(val)
-            except ValueError:
-                pass
-
-    # 3. Check metatags
-    for meta in pagemap.get("metatags", []):
-        for k, v in meta.items():
-            if k in ("og:price:amount", "product:price:amount", "price"):
-                clean = re.sub(r"[^\d]", "", str(v))
-                try:
-                    val = int(clean)
-                    if 10000 <= val <= 250000000:
-                        return str(val)
-                except ValueError:
-                    pass
-
-    # 4. Check snippet text
-    snippet = item.get("snippet", "")
-    if snippet:
-        try:
-            from price_crawler.search.cloak_google import _extract_price_from_snippet
-            return _extract_price_from_snippet(snippet)
-        except Exception:
-            pass
-
-    return None
-
-
 def parse_google_api_items(data: dict, *, domain: str | None = None, limit: int = 5) -> list[str]:
     normalized_domain = normalize_domain(domain) if domain else None
     urls: list[str] = []
@@ -192,16 +140,6 @@ def parse_google_api_items(data: dict, *, domain: str | None = None, limit: int 
             continue
         if link in seen:
             continue
-            
-        # Try to extract price from CSE item
-        try:
-            price = extract_price_from_cse_item(item)
-            if price:
-                from price_crawler.search.base import SerpPriceRegistry
-                SerpPriceRegistry.set(link, price, f"Google CSE: {price} ₫")
-                logger.info("GoogleCSE: extracted price %s from item for %s", price, link)
-        except Exception:
-            logger.debug("Failed to extract price from CSE item", exc_info=True)
 
         seen.add(link)
         urls.append(link)

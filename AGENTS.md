@@ -48,6 +48,7 @@ second, verify, then document when behavior changes.
   price extraction, persistence, and Excel output in separate modules/classes.
   Apply design patterns when they reduce real complexity, especially Strategy
   for search/discovery methods and Repository for local persisted knowledge.
+- Thiết kế và triển khai mã nguồn theo hướng mô-đun hóa (modularity). Không để god class hoặc một tệp tin chứa quá nhiều dòng code.
 - Treat scraped prices as evidence-backed observations, not absolute truth.
   Prefer source evidence, confidence scoring, and cross-result outlier warnings
   over site-specific hardcoded price corrections.
