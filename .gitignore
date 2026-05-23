@@ -1,4 +1,6 @@
 .env
+license.json
+*.lic
 .venv/
 venv/
 __pycache__/

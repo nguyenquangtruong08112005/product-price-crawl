@@ -334,6 +334,57 @@ def test_open_search_drops_outlier_when_no_replacement(monkeypatch, tmp_path):
     assert all("bad.test" not in item.url for item in results[0].results)
 
 
+def test_open_search_rejects_outlier_replacement_immediately(monkeypatch, tmp_path):
+    class FakeProviderChain:
+        available_names = ["fake"]
+
+    bad_1 = "https://bad1.test/7640dw"
+    bad_2 = "https://bad2.test/7640dw"
+    good_5 = "https://shop5.test/7640dw"
+    calls: list[set[str]] = []
+
+    async def fake_search_with_quality_gate(**kwargs):
+        exclude_urls = set(kwargs.get("exclude_urls") or set())
+        calls.append(exclude_urls)
+        if not exclude_urls:
+            return [
+                CrawlResult(url="https://shop1.test/7640dw", price="5650000", status=STATUS_OK),
+                CrawlResult(url="https://shop2.test/7640dw", price="5890000", status=STATUS_OK),
+                CrawlResult(url="https://shop3.test/7640dw", price="5890000", status=STATUS_OK),
+                CrawlResult(url="https://shop4.test/7640dw", price="5900000", status=STATUS_OK),
+                CrawlResult(url=bad_1, price="72000", status=STATUS_OK),
+            ]
+        if bad_2 not in exclude_urls:
+            return [CrawlResult(url=bad_2, price="490834", status=STATUS_OK)]
+        return [CrawlResult(url=good_5, price="5880000", status=STATUS_OK)]
+
+    monkeypatch.setattr(crawl, "_search_with_quality_gate", fake_search_with_quality_gate)
+    store = crawl.CrawlResultStore(tmp_path / "results.sqlite3")
+    try:
+        results = asyncio.run(
+            crawl._crawl_open_search(
+                keywords=["7640dw"],
+                chain=FakeProviderChain(),
+                site_search=object(),
+                browser=object(),
+                cloak=object(),
+                result_store=store,
+                run_id=store.create_run(total_keywords=1),
+                open_search_target_results=5,
+            )
+        )
+    finally:
+        store.close()
+
+    urls = [item.url for item in results[0].results]
+    assert bad_1 not in urls
+    assert bad_2 not in urls
+    assert good_5 in urls
+    assert len(results[0].results) == 5
+    assert any(bad_1 in excluded for excluded in calls[1:])
+    assert any(bad_2 in excluded for excluded in calls[2:])
+
+
 def test_open_search_keyword_concurrency_is_adaptive():
     assert crawl._open_search_keyword_concurrency(1) == 1
     assert crawl._open_search_keyword_concurrency(20) == 3

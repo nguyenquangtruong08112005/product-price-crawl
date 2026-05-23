@@ -19,7 +19,7 @@ def test_normalize_domain_accepts_urls_and_plain_domains():
     assert normalize_domain("phongvu.vn") == "phongvu.vn"
 
 
-def test_parse_domains_limits_to_five_and_dedupes():
+def test_parse_domains_accepts_up_to_ten_and_dedupes():
     raw = """
     a.com
     a.com
@@ -28,9 +28,25 @@ def test_parse_domains_limits_to_five_and_dedupes():
     d.com
     e.com
     f.com
+    g.com
+    h.com
+    i.com
+    j.com
+    k.com
     """
 
-    assert parse_domains(raw) == ["a.com", "b.com", "c.com", "d.com", "e.com"]
+    assert parse_domains(raw) == [
+        "a.com",
+        "b.com",
+        "c.com",
+        "d.com",
+        "e.com",
+        "f.com",
+        "g.com",
+        "h.com",
+        "i.com",
+        "j.com",
+    ]
 
 
 @pytest.mark.parametrize("domain", ["localhost", "http://127.0.0.1", "bad domain.vn"])

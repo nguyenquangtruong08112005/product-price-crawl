@@ -8,6 +8,7 @@ from price_crawler.core.constants import (
     MIN_CREDIBLE_PRICE,
     PRICE_BLOCKED,
     PRICE_CONTACT,
+    PRICE_DISCONTINUED,
     PRICE_ERROR,
     PRICE_NOT_FOUND,
 )
@@ -27,7 +28,13 @@ def parse_price_value(price: str | int | None) -> int | None:
         return price if price >= MIN_CREDIBLE_PRICE else None
 
     text = str(price).strip()
-    if not text or text in {PRICE_NOT_FOUND, PRICE_BLOCKED, PRICE_ERROR, PRICE_CONTACT}:
+    if not text or text in {
+        PRICE_NOT_FOUND,
+        PRICE_BLOCKED,
+        PRICE_ERROR,
+        PRICE_CONTACT,
+        PRICE_DISCONTINUED,
+    }:
         return None
     if any(token in text.lower() for token in ("call", "contact", "liên hệ", "lien he")):
         return None

@@ -15,23 +15,33 @@ from price_crawler.core.config import (
 from price_crawler.output.results_store import CrawlResultStore
 from price_crawler.ui.helpers import (
     AUTO_OPEN_EXPORT_SETTING,
+    CRAWL_MODE_NOTES,
+    CRAWL_MODE_VALUES,
     CRAWL_SPEED_PRESETS,
+    DEFAULT_CRAWL_MODE,
     DEFAULT_CRAWL_SPEED,
+    DEFAULT_RESULT_FILTER_MODE,
     EXPORT_FOLDER_SETTING,
     KEYWORD_CONCURRENCY_AUTO_LABEL,
     KEYWORD_CONCURRENCY_VALUES,
     MAX_TABLE_RESULT_COUNT,
+    RESULT_FILTER_MODE_NOTES,
+    RESULT_FILTER_MODE_VALUES,
+    _crawl_mode_label,
+    _crawl_mode_setting_from_label,
     _default_export_folder,
     _keyword_concurrency_label,
     _keyword_concurrency_setting_from_label,
+    _result_filter_mode_label,
+    _result_filter_mode_setting_from_label,
 )
 
 
 def show_settings_dialog(self) -> None:
     popup = ctk.CTkToplevel(self)
     popup.title("Cài đặt")
-    popup.geometry("660x800")
-    popup.minsize(600, 750)
+    popup.geometry("700x900")
+    popup.minsize(640, 860)
     popup.transient(self)
     popup.grab_set()
     popup.grid_columnconfigure(1, weight=1)
@@ -62,6 +72,10 @@ def show_settings_dialog(self) -> None:
     current_speed = saved.get("crawl_speed", DEFAULT_CRAWL_SPEED)
     if current_speed not in CRAWL_SPEED_PRESETS:
         current_speed = DEFAULT_CRAWL_SPEED
+    current_crawl_mode = _crawl_mode_label(saved.get("crawl_mode", "balanced"))
+    current_result_filter_mode = _result_filter_mode_label(
+        saved.get("result_filter_mode", "top_pages")
+    )
     current_keyword_concurrency = _keyword_concurrency_label(
         saved.get(
             "open_search_keyword_concurrency",
@@ -126,8 +140,62 @@ def show_settings_dialog(self) -> None:
 
     speed_var.trace_add("write", _refresh_speed_note)
 
-    ctk.CTkLabel(popup, text="Số từ khóa chạy cùng lúc:").grid(
+    ctk.CTkLabel(popup, text="Kiểu dò giá:").grid(
         row=6, column=0, sticky="w", padx=20, pady=6
+    )
+    crawl_mode_var = ctk.StringVar(value=current_crawl_mode)
+    ctk.CTkOptionMenu(
+        popup,
+        variable=crawl_mode_var,
+        values=CRAWL_MODE_VALUES,
+        width=260,
+    ).grid(row=6, column=1, sticky="w", padx=20, pady=6)
+
+    crawl_mode_note = ctk.CTkLabel(
+        popup,
+        text=CRAWL_MODE_NOTES[current_crawl_mode],
+        text_color="gray60",
+        font=ctk.CTkFont(size=11),
+        justify="left",
+        wraplength=560,
+    )
+    crawl_mode_note.grid(row=7, column=0, columnspan=2, sticky="w", padx=20)
+
+    def _refresh_crawl_mode_note(*_args: object) -> None:
+        crawl_mode_note.configure(text=CRAWL_MODE_NOTES[crawl_mode_var.get()])
+
+    crawl_mode_var.trace_add("write", _refresh_crawl_mode_note)
+
+    ctk.CTkLabel(popup, text="Cách chọn kết quả:").grid(
+        row=8, column=0, sticky="w", padx=20, pady=6
+    )
+    result_filter_mode_var = ctk.StringVar(value=current_result_filter_mode)
+    ctk.CTkOptionMenu(
+        popup,
+        variable=result_filter_mode_var,
+        values=RESULT_FILTER_MODE_VALUES,
+        width=260,
+    ).grid(row=8, column=1, sticky="w", padx=20, pady=6)
+
+    result_filter_mode_note = ctk.CTkLabel(
+        popup,
+        text=RESULT_FILTER_MODE_NOTES[current_result_filter_mode],
+        text_color="gray60",
+        font=ctk.CTkFont(size=11),
+        justify="left",
+        wraplength=560,
+    )
+    result_filter_mode_note.grid(row=9, column=0, columnspan=2, sticky="w", padx=20)
+
+    def _refresh_result_filter_mode_note(*_args: object) -> None:
+        result_filter_mode_note.configure(
+            text=RESULT_FILTER_MODE_NOTES[result_filter_mode_var.get()]
+        )
+
+    result_filter_mode_var.trace_add("write", _refresh_result_filter_mode_note)
+
+    ctk.CTkLabel(popup, text="Số từ khóa chạy cùng lúc:").grid(
+        row=10, column=0, sticky="w", padx=20, pady=6
     )
     keyword_concurrency_var = ctk.StringVar(value=current_keyword_concurrency)
     ctk.CTkOptionMenu(
@@ -135,7 +203,7 @@ def show_settings_dialog(self) -> None:
         variable=keyword_concurrency_var,
         values=KEYWORD_CONCURRENCY_VALUES,
         width=160,
-    ).grid(row=6, column=1, sticky="w", padx=20, pady=6)
+    ).grid(row=10, column=1, sticky="w", padx=20, pady=6)
     ctk.CTkLabel(
         popup,
         text=(
@@ -145,42 +213,42 @@ def show_settings_dialog(self) -> None:
         text_color="gray60",
         font=ctk.CTkFont(size=11),
         justify="left",
-    ).grid(row=7, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 6))
+    ).grid(row=11, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 6))
 
     ctk.CTkLabel(popup, text="Bỏ giá quá thấp so với mặt bằng:").grid(
-        row=8, column=0, sticky="w", padx=20, pady=6
+        row=12, column=0, sticky="w", padx=20, pady=6
     )
     low_var = ctk.StringVar(value=current_low)
     ctk.CTkEntry(popup, textvariable=low_var, width=120).grid(
-        row=8, column=1, sticky="w", padx=20, pady=6
+        row=12, column=1, sticky="w", padx=20, pady=6
     )
     ctk.CTkLabel(
         popup,
         text="Ví dụ: 0.55 nghĩa là giá thấp hơn khoảng một nửa sẽ bị xem là bất thường.",
         text_color="gray60",
         font=ctk.CTkFont(size=11),
-    ).grid(row=9, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 4))
+    ).grid(row=13, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 4))
 
     ctk.CTkLabel(popup, text="Bỏ giá quá cao so với mặt bằng:").grid(
-        row=10, column=0, sticky="w", padx=20, pady=6
+        row=14, column=0, sticky="w", padx=20, pady=6
     )
     high_var = ctk.StringVar(value=current_high)
     ctk.CTkEntry(popup, textvariable=high_var, width=120).grid(
-        row=10, column=1, sticky="w", padx=20, pady=6
+        row=14, column=1, sticky="w", padx=20, pady=6
     )
     ctk.CTkLabel(
         popup,
         text="Ví dụ: 1.75 nghĩa là giá cao hơn nhiều so với các website khác.",
         text_color="gray60",
         font=ctk.CTkFont(size=11),
-    ).grid(row=11, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
+    ).grid(row=15, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 12))
 
     ctk.CTkLabel(popup, text="Thư mục lưu file Excel:").grid(
-        row=12, column=0, sticky="w", padx=20, pady=6
+        row=16, column=0, sticky="w", padx=20, pady=6
     )
     export_folder_var = ctk.StringVar(value=current_export_folder)
     export_row = ctk.CTkFrame(popup, fg_color="transparent")
-    export_row.grid(row=12, column=1, sticky="ew", padx=20, pady=6)
+    export_row.grid(row=16, column=1, sticky="ew", padx=20, pady=6)
     export_row.grid_columnconfigure(0, weight=1)
     ctk.CTkEntry(export_row, textvariable=export_folder_var).grid(row=0, column=0, sticky="ew")
 
@@ -207,19 +275,19 @@ def show_settings_dialog(self) -> None:
         popup,
         text="Tự mở Excel sau khi xuất",
         variable=auto_open_var,
-    ).grid(row=13, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 6))
+    ).grid(row=17, column=0, columnspan=2, sticky="w", padx=20, pady=(0, 6))
 
     ctk.CTkLabel(
         popup,
         text="Danh sách chặn tên miền (mỗi dòng một tên miền):",
-    ).grid(row=14, column=0, columnspan=2, sticky="w", padx=20, pady=(6, 2))
+    ).grid(row=18, column=0, columnspan=2, sticky="w", padx=20, pady=(6, 2))
 
     blocked_textbox = ctk.CTkTextbox(popup, height=80)
-    blocked_textbox.grid(row=15, column=0, columnspan=2, sticky="ew", padx=20, pady=(2, 12))
+    blocked_textbox.grid(row=19, column=0, columnspan=2, sticky="ew", padx=20, pady=(2, 12))
     blocked_textbox.insert("1.0", current_blocked)
 
     btn_frame = ctk.CTkFrame(popup, fg_color="transparent")
-    btn_frame.grid(row=16, column=0, columnspan=2, sticky="ew", padx=20, pady=(8, 18))
+    btn_frame.grid(row=20, column=0, columnspan=2, sticky="ew", padx=20, pady=(8, 18))
     btn_frame.grid_columnconfigure(0, weight=1)
 
     def _save() -> None:
@@ -256,6 +324,12 @@ def show_settings_dialog(self) -> None:
         s.save_setting("open_search_target_results", str(target_val))
         s.save_setting("open_search_candidate_limit", str(limit_val))
         s.save_setting("crawl_speed", speed_var.get())
+        crawl_mode_setting = _crawl_mode_setting_from_label(crawl_mode_var.get())
+        s.save_setting("crawl_mode", crawl_mode_setting)
+        result_filter_mode_setting = _result_filter_mode_setting_from_label(
+            result_filter_mode_var.get()
+        )
+        s.save_setting("result_filter_mode", result_filter_mode_setting)
         keyword_concurrency_setting = _keyword_concurrency_setting_from_label(
             keyword_concurrency_var.get()
         )
@@ -309,7 +383,7 @@ def show_settings_dialog(self) -> None:
         finally:
             repo.close()
 
-        self.table_result_count = target_val
+        self.open_search_result_count = target_val
         self._configure_table_columns(self.table_domains)
         for index in sorted(self.results):
             self.update_result_row(index, self.results[index])
@@ -317,6 +391,8 @@ def show_settings_dialog(self) -> None:
             "Đã lưu cài đặt: "
             f"target_results={target_val}, candidate_limit={limit_val}, "
             f"speed={speed_var.get()}, "
+            f"crawl_mode={crawl_mode_setting}, "
+            f"result_filter_mode={result_filter_mode_setting}, "
             f"keyword_concurrency={keyword_concurrency_setting}, "
             f"outlier_low={low_val}, outlier_high={high_val}"
         )
@@ -326,6 +402,8 @@ def show_settings_dialog(self) -> None:
         target_var.set(str(DEFAULT_OPEN_SEARCH_TARGET_RESULTS))
         limit_var.set(str(DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT))
         speed_var.set(DEFAULT_CRAWL_SPEED)
+        crawl_mode_var.set(DEFAULT_CRAWL_MODE)
+        result_filter_mode_var.set(DEFAULT_RESULT_FILTER_MODE)
         keyword_concurrency_var.set(KEYWORD_CONCURRENCY_AUTO_LABEL)
         low_var.set(str(DEFAULT_OUTLIER_LOW_RATIO))
         high_var.set(str(DEFAULT_OUTLIER_HIGH_RATIO))

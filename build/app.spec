@@ -13,6 +13,10 @@ a = Analysis(
     datas=[
         (str(project_root / "ms-playwright"), "ms-playwright"),
         (str(project_root / ".env.example"), "."),
+        (str(project_root / "LICENSE"), "."),
+        (str(project_root / "RELEASE.md"), "."),
+        (str(project_root / "docs" / "demo-flow.md"), "docs"),
+        (str(project_root / "docs" / "release-checklist.md"), "docs"),
     ],
     hiddenimports=["customtkinter"],
     hookspath=[],

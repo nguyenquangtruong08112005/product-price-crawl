@@ -215,3 +215,28 @@ def test_domain_filter_respects_blacklist(tmp_path):
     finally:
         domain_filter._SHARED_REPO = None
         repo.close()
+
+
+def test_domain_profile_serp_metrics(tmp_path):
+    repo = _repo(tmp_path)
+    try:
+        repo.record_serp_match("match.com")
+        repo.record_serp_fail("fail.com")
+        repo.record_serp_match("match.com")
+
+        profile_match = repo.get_profile("match.com")
+        profile_fail = repo.get_profile("fail.com")
+
+        assert profile_match is not None
+        assert profile_match.serp_verified_count == 2
+        assert profile_match.serp_match_count == 2
+        assert profile_match.serp_fail_count == 0
+        assert profile_match.confidence > 0.5
+
+        assert profile_fail is not None
+        assert profile_fail.serp_verified_count == 1
+        assert profile_fail.serp_match_count == 0
+        assert profile_fail.serp_fail_count == 1
+        assert profile_fail.confidence < 0.5
+    finally:
+        repo.close()

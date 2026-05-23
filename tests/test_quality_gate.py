@@ -10,6 +10,7 @@ from price_crawler.core.constants import (
     MIN_CREDIBLE_PRICE,
     PRICE_BLOCKED,
     PRICE_CONTACT,
+    PRICE_DISCONTINUED,
     PRICE_ERROR,
     PRICE_NOT_FOUND,
 )
@@ -23,6 +24,7 @@ from price_crawler.search.base import ProviderChain, SearchProvider
 from price_crawler.services.crawl import (
     _extract_results_from_listing,
     _search_with_quality_gate,
+    _serp_fallback_or_result,
     _try_candidates,
     _try_candidates_parallel,
 )
@@ -79,6 +81,42 @@ def test_not_found_price_not_displayable():
 def test_contact_price_is_displayable():
     result = CrawlResult(url="https://x.test/p", price=PRICE_CONTACT, status=STATUS_OK)
     assert _is_displayable_result(result) is True
+
+
+def test_discontinued_price_is_displayable_by_default():
+    result = CrawlResult(url="https://x.test/p", price=PRICE_DISCONTINUED, status=STATUS_OK)
+    assert _is_displayable_result(result) is True
+
+
+def test_status_only_prices_can_be_filtered_out():
+    contact = CrawlResult(url="https://x.test/p1", price=PRICE_CONTACT, status=STATUS_OK)
+    discontinued = CrawlResult(
+        url="https://x.test/p2",
+        price=PRICE_DISCONTINUED,
+        status=STATUS_OK,
+    )
+
+    assert _is_displayable_result(contact, result_filter_mode="priced_only") is False
+    assert _is_displayable_result(discontinued, result_filter_mode="priced_only") is False
+
+
+def test_serp_fallback_does_not_override_discontinued_page():
+    fallback = CrawlResult(
+        url="https://x.test/p",
+        price=PRICE_DISCONTINUED,
+        status=STATUS_OK,
+    )
+
+    result = _serp_fallback_or_result(
+        fallback,
+        serp_data=("3990000", "google_serp"),
+        url=fallback.url,
+        keyword="246dw",
+        crawl_mode="balanced",
+    )
+
+    assert result is fallback
+    assert result.price == PRICE_DISCONTINUED
 
 
 def test_below_threshold_price_not_displayable():
@@ -141,6 +179,11 @@ def test_rejection_reason_contact():
     assert _rejection_reason(result) == "contact_only"
 
 
+def test_rejection_reason_discontinued():
+    result = CrawlResult(url="u", price=PRICE_DISCONTINUED, status=STATUS_OK)
+    assert _rejection_reason(result) == "discontinued"
+
+
 def test_rejection_reason_below_threshold():
     result = CrawlResult(url="u", price="100", status=STATUS_OK)
     assert "below_threshold" in _rejection_reason(result)
@@ -161,6 +204,17 @@ def test_rank_puts_keyword_in_path_first():
     assert all("246dw" in url for url in ranked)
     # "other-product" is filtered out because it doesn't contain keyword
     assert "https://shop.test/other-product" not in ranked
+
+
+def test_rank_preserves_google_order_after_filtering():
+    urls = [
+        "https://known.test/product/canon-lbp-246dw-long-seo-title-with-many-words",
+        "https://small.test/246dw",
+    ]
+
+    ranked = _rank_candidate_urls("246dw", urls)
+
+    assert ranked == urls
 
 
 def test_rank_filters_out_junk_urls():
@@ -517,6 +571,7 @@ class _FakeProvider(SearchProvider):
         self._name = name
         self._urls = urls
         self.calls = 0
+        self.limits: list[int] = []
 
     @property
     def name(self) -> str:
@@ -524,10 +579,91 @@ class _FakeProvider(SearchProvider):
 
     async def search(self, keyword: str, *, domain: str | None = None, limit: int = 5):
         self.calls += 1
+        self.limits.append(limit)
         return self._urls[:limit]
 
     def is_available(self) -> bool:
         return True
+
+
+def test_open_search_fetches_next_five_for_backfill_when_candidate_limit_is_five():
+    urls = [f"https://shop.test/p{i}-246dw" for i in range(1, 11)]
+    provider = _FakeProvider("first", urls)
+    chain = ProviderChain([provider])
+
+    async def fake_extract(url, *_args, **_kwargs):
+        if url.endswith(tuple(f"p{i}-246dw" for i in range(1, 6))):
+            return CrawlResult(url=url, price=PRICE_NOT_FOUND, status=STATUS_OK)
+        return CrawlResult(url=url, price="3990000", status=STATUS_OK)
+
+    import price_crawler.services.crawl as crawl_module
+
+    original = crawl_module._extract_product_price
+    try:
+        crawl_module._extract_product_price = fake_extract
+        results = asyncio.run(
+            _search_with_quality_gate(
+                chain=chain,
+                keyword="246dw",
+                domain=None,
+                session=None,
+                browser=object(),
+                cloak=object(),
+                progress=None,
+                min_valid=5,
+                candidate_limit=5,
+                candidate_concurrency=1,
+            )
+        )
+
+        assert provider.limits == [10]
+        assert [result.url for result in results if result.price == "3990000"] == urls[5:10]
+    finally:
+        crawl_module._extract_product_price = original
+
+
+def test_priced_only_quality_gate_skips_contact_and_discontinued_results():
+    urls = [
+        "https://shop.test/p1-246dw",
+        "https://shop.test/p2-246dw",
+        "https://shop.test/p3-246dw",
+        "https://shop.test/p4-246dw",
+    ]
+    provider = _FakeProvider("first", urls)
+    chain = ProviderChain([provider])
+
+    async def fake_extract(url, *_args, **_kwargs):
+        if url.endswith("p1-246dw"):
+            return CrawlResult(url=url, price=PRICE_CONTACT, status=STATUS_OK)
+        if url.endswith("p2-246dw"):
+            return CrawlResult(url=url, price=PRICE_DISCONTINUED, status=STATUS_OK)
+        return CrawlResult(url=url, price="3990000", status=STATUS_OK)
+
+    import price_crawler.services.crawl as crawl_module
+
+    original = crawl_module._extract_product_price
+    try:
+        crawl_module._extract_product_price = fake_extract
+        results = asyncio.run(
+            _search_with_quality_gate(
+                chain=chain,
+                keyword="246dw",
+                domain=None,
+                session=None,
+                browser=object(),
+                cloak=object(),
+                progress=None,
+                min_valid=2,
+                candidate_limit=2,
+                candidate_concurrency=1,
+                result_filter_mode="priced_only",
+            )
+        )
+
+        assert [result.url for result in results] == urls[2:4]
+        assert all(result.price == "3990000" for result in results)
+    finally:
+        crawl_module._extract_product_price = original
 
 
 def test_has_numeric_price():
@@ -537,6 +673,10 @@ def test_has_numeric_price():
 
     # Contact status/call should NOT have numeric price
     assert _has_numeric_price(CrawlResult(url="u", price=PRICE_CONTACT, status=STATUS_OK)) is False
+    assert (
+        _has_numeric_price(CrawlResult(url="u", price=PRICE_DISCONTINUED, status=STATUS_OK))
+        is False
+    )
     assert _has_numeric_price(CrawlResult(url="u", price="Liên hệ", status=STATUS_OK)) is False
     assert _has_numeric_price(CrawlResult(url="u", price="call 123", status=STATUS_OK)) is False
 

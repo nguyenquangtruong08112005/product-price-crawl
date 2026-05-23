@@ -86,6 +86,28 @@ def test_keyword_concurrency_label_mapping():
     assert ui_helpers._keyword_concurrency_setting_from_label("4") == "4"
 
 
+def test_crawl_mode_label_mapping():
+    assert ui_helpers._crawl_mode_label("accuracy") == "Ưu tiên chính xác"
+    assert ui_helpers._crawl_mode_label("fast") == "Tốc độ cao, ít truy cập website"
+    assert ui_helpers._crawl_mode_label("invalid") == ui_helpers.DEFAULT_CRAWL_MODE
+    assert ui_helpers._crawl_mode_setting_from_label("Ưu tiên chính xác") == "accuracy"
+    assert ui_helpers._crawl_mode_setting_from_label("fast") == "fast"
+
+
+def test_result_filter_mode_label_mapping():
+    assert (
+        ui_helpers._result_filter_mode_label("top_pages")
+        == ui_helpers.DEFAULT_RESULT_FILTER_MODE
+    )
+    assert ui_helpers._result_filter_mode_label("priced_only") == "Chỉ lấy trang có giá"
+    assert ui_helpers._result_filter_mode_label("invalid") == ui_helpers.DEFAULT_RESULT_FILTER_MODE
+    assert (
+        ui_helpers._result_filter_mode_setting_from_label("Chỉ lấy trang có giá")
+        == "priced_only"
+    )
+    assert ui_helpers._result_filter_mode_setting_from_label("top_pages") == "top_pages"
+
+
 def test_large_batch_concurrency_confirmation_only_for_manual_open_search():
     assert app._needs_large_batch_concurrency_confirmation(
         keyword_count=31,

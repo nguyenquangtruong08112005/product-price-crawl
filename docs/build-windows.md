@@ -24,6 +24,11 @@ The app entrypoint remains the root `app.py`, which delegates to
 
 - `onedir` is preferred for v1 because bundled Chromium is large.
 - Keep `.env` outside the executable folder unless the customer needs preconfigured API credentials.
+- Keep `license.json` outside git. For a customer build, place the signed
+  license file next to the executable or set `PRICE_CRAWLER_LICENSE_FILE`.
+- Do not commit or ship the private `PRICE_CRAWLER_LICENSE_SECRET` separately.
+  For stronger commercial protection, build with a private packaging layer and
+  keep the license issuer tooling outside this repo.
 - If switching to `onefile`, first verify startup time and browser extraction on a clean Windows machine.
 - Runtime folders such as `logs`, `output`, `reports`, `profiles`, and browser
   cache folders are generated outside source control.

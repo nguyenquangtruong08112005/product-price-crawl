@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import customtkinter as ctk
 
+from price_crawler.core.app_identity import APP_COPYRIGHT, APP_NAME, APP_VERSION, BUILD_CHANNEL
 from price_crawler.core.config import (
     DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
     DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
@@ -19,6 +20,7 @@ from price_crawler.core.config import (
     load_config,
 )
 from price_crawler.core.input_parser import parse_domains, parse_keywords
+from price_crawler.core.license import LicenseState, load_license_state
 from price_crawler.core.logging_config import log_file_path, setup_logging
 from price_crawler.core.models import STATUS_OK, CrawlResult, KeywordResult
 from price_crawler.core.paths import configure_playwright_browser_path
@@ -86,7 +88,8 @@ class PriceCrawlerApp(ctk.CTk):
         self._loading_from_store = False
         self._suppress_result_persist = False
         self.last_export_path = ""
-        self.table_result_count = self._load_table_result_count_setting()
+        self.open_search_result_count = self._load_table_result_count_setting()
+        self.table_result_count = self.open_search_result_count
         self.resource_monitor = ResourceMonitor()
         self._last_resource_snapshot: ResourceSnapshot | None = None
         self.worker_event_queue: mp.Queue | None = None
@@ -100,6 +103,12 @@ class PriceCrawlerApp(ctk.CTk):
         self._performance_box: ctk.CTkTextbox | None = None
         self._job_finished_seen = False
         self._active_table_cell: tuple[str, str] | None = None
+        self._filter_after_id: str | None = None
+        self._pending_filter_reset = False
+        self._suspend_filter_trace = False
+        self._autosize_after_id: str | None = None
+        self._suppress_table_autosize = False
+        self.license_state: LicenseState = load_license_state()
 
         ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
@@ -116,6 +125,8 @@ class PriceCrawlerApp(ctk.CTk):
         self._build_footer()
 
         self._load_latest_results()
+        self.log(f"{APP_NAME} v{APP_VERSION} ({BUILD_CHANNEL}) - {APP_COPYRIGHT}")
+        self.log(f"Giay phep: {self.license_state.display_name}")
         self.log(f"Log file: {log_file_path()}")
         self.log("Sẵn sàng. Nhập từ khóa, domain tùy chọn, rồi bấm Chạy.")
         self.after(1000, self._refresh_resources)
@@ -421,17 +432,13 @@ class PriceCrawlerApp(ctk.CTk):
     def _build_filter_row(self) -> None:
         panel = ctk.CTkFrame(self)
         panel.grid(row=2, column=1, sticky="ew", padx=20, pady=(0, 10))
-        panel.grid_columnconfigure(1, weight=2)
-        panel.grid_columnconfigure(3, weight=1)
+        panel.grid_columnconfigure(1, weight=1)
 
         self.filter_search_var = ctk.StringVar()
-        self.filter_domain_var = ctk.StringVar(value="Tất cả")
-
-        for var in (
-            self.filter_search_var,
-            self.filter_domain_var,
-        ):
-            var.trace_add("write", lambda *_args: self.apply_filters(reset_page=True))
+        self.filter_search_var.trace_add(
+            "write",
+            lambda *_args: self.schedule_apply_filters(reset_page=True),
+        )
 
         ctk.CTkLabel(panel, text="Tìm kiếm").grid(row=0, column=0, padx=(12, 6), pady=8)
         ctk.CTkEntry(
@@ -440,15 +447,6 @@ class PriceCrawlerApp(ctk.CTk):
             placeholder_text="Tìm từ khóa, website, giá hoặc đường dẫn...",
         ).grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=8)
 
-        ctk.CTkLabel(panel, text="Website").grid(row=0, column=2, padx=(0, 6), pady=8)
-        self.filter_domain_menu = ctk.CTkOptionMenu(
-            panel,
-            variable=self.filter_domain_var,
-            values=["Tất cả"],
-            width=160,
-        )
-        self.filter_domain_menu.grid(row=0, column=3, sticky="ew", padx=(0, 10), pady=8)
-
         ctk.CTkButton(
             panel,
             text="Xóa lọc",
@@ -456,7 +454,7 @@ class PriceCrawlerApp(ctk.CTk):
             fg_color="#666666",
             hover_color="#555555",
             command=self.clear_filters,
-        ).grid(row=0, column=4, padx=(0, 12), pady=8)
+        ).grid(row=0, column=2, padx=(0, 12), pady=8)
 
     def start_job(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -468,6 +466,13 @@ class PriceCrawlerApp(ctk.CTk):
             messagebox.showwarning("Thiếu keyword", "Vui lòng nhập ít nhất 1 keyword.")
             return
         parsed_keywords = parse_keywords(keywords)
+        self.license_state = load_license_state()
+        if not self.license_state.can_run_keywords(len(parsed_keywords)):
+            messagebox.showwarning(
+                "Gioi han ban dung thu",
+                self.license_state.keyword_limit_message(len(parsed_keywords)),
+            )
+            return
         saved_settings: dict[str, str] = {}
         try:
             store = CrawlResultStore()
@@ -607,6 +612,7 @@ class PriceCrawlerApp(ctk.CTk):
             path,
             max_results_per_keyword=self.table_result_count,
             summary_domains=self.table_domains,
+            license_notice=load_license_state().export_notice(),
         )
         for index, result in rows:
             writer.append_keyword_result(index, result)
@@ -721,13 +727,45 @@ class PriceCrawlerApp(ctk.CTk):
     def show_help(self) -> None:
         messagebox.showinfo(
             "Hướng dẫn sử dụng",
-            "1. Nhập mỗi mã sản phẩm hoặc từ khóa trên một dòng.\n"
-            "2. Nếu để trống ô website, công cụ sẽ tự tìm 5 website phù hợp.\n"
-            "3. Nếu nhập danh sách website, công cụ chỉ dò giá trong các website đó.\n"
-            "4. Bấm Chạy để bắt đầu. Kết quả được lưu tự động sau từng từ khóa.\n"
-            "5. Bấm Xuất Excel khi muốn tạo file kết quả.\n"
-            "6. Bấm Biểu đồ giá để xem so sánh giá của phiên đang chọn.\n\n"
-            "Với danh sách lớn, nên chia thành nhiều lần chạy nhỏ để tránh bị website chặn.",
+            "Cách nhập dữ liệu\n"
+            "- Ô Từ khóa: nhập mỗi mã sản phẩm hoặc tên sản phẩm trên một dòng. "
+            "Nên ưu tiên mã model ngắn như 246dw, 7640dw, m211d để kết quả chính xác hơn.\n"
+            "- Ô Website tùy chọn: có thể để trống. Nếu để trống, công cụ tự tìm website "
+            "trên Google/open search. Nếu nhập website, mỗi dòng là một website và công cụ "
+            "chỉ dò trong các website đó.\n\n"
+            "Cách chạy\n"
+            "1. Nhập danh sách từ khóa.\n"
+            "2. Nhập website nếu muốn dò theo danh sách cố định.\n"
+            "3. Bấm Chạy và chờ kết quả hiện trên bảng. Dữ liệu được lưu dần sau từng từ khóa, "
+            "nên nếu máy tắt hoặc app dừng giữa chừng vẫn có thể tải lại phiên đã chạy.\n"
+            "4. Bấm Dừng nếu muốn dừng sau tác vụ hiện tại.\n\n"
+            "Đọc kết quả\n"
+            "- Mỗi dòng là một từ khóa.\n"
+            "- Open search: các cột Website 1, Website 2... là các trang phù hợp "
+            "mà công cụ tìm được.\n"
+            "- Dò theo website đã nhập: tên cột là đúng tên website bạn nhập.\n"
+            "- Giá có ký hiệu (+1), (+2) nghĩa là website đó có thêm sản phẩm/giá khác. "
+            "Bấm đúp vào ô để xem chi tiết.\n"
+            "- Ctrl + click vào ô có link để mở trang sản phẩm bằng trình duyệt.\n"
+            "- Có thể bấm F2 hoặc Enter để sửa ô đang chọn; bấm Delete để xóa nội dung ô.\n\n"
+            "Tìm kiếm, sắp xếp và xuất file\n"
+            "- Ô Tìm kiếm lọc theo từ khóa, website, giá hoặc đường dẫn.\n"
+            "- Bấm tiêu đề cột để sắp xếp.\n"
+            "- Bấm Xuất Excel để tạo file kết quả. Bấm Mở Excel để mở lại file vừa xuất.\n"
+            "- Các phiên crawl cũ nằm ở cột bên trái; chọn phiên để xem lại dữ liệu cũ.\n\n"
+            "Các lưu ý quan trọng\n"
+            "- Giá trên website có thể thay đổi theo thời gian, khu vực, khuyến mãi "
+            "hoặc trạng thái còn hàng.\n"
+            "- Trang Liên hệ hoặc Ngừng kinh doanh không phải là giá bán thật. Có thể chọn chế độ "
+            "'Chỉ lấy trang có giá' trong Cài đặt nếu muốn bỏ các trang này.\n"
+            "- Nếu chạy quá nhiều từ khóa cùng lúc, một số website hoặc Google có thể "
+            "chặn tạm thời. "
+            "Với danh sách lớn, nên dùng tốc độ Cân bằng hoặc Ổn định.\n"
+            "- Với 1.000+ từ khóa, nên chia batch hoặc chạy vào thời điểm mạng ổn định. "
+            "Không nên mở quá nhiều ứng dụng nặng trong lúc crawl.\n"
+            "- Kết quả bất thường sẽ được so sánh với mặt bằng giá của các website "
+            "khác để cảnh báo "
+            "hoặc thay thế bằng trang tiếp theo khi có thể.",
         )
 
     def _job_finished(self) -> None:
@@ -773,7 +811,7 @@ class PriceCrawlerApp(ctk.CTk):
             self.table.item(row_id, values=values)
         else:
             self.table.insert("", "end", iid=row_id, values=values)
-        self._autosize_table_columns()
+        self._schedule_autosize_table_columns()
         self.status_label.configure(text=f"Trạng thái: đã cập nhật {len(self.results)} keyword")
 
     def show_domain_details(self, event) -> None:
@@ -1106,12 +1144,11 @@ class PriceCrawlerApp(ctk.CTk):
         self.selected_run_id = run_id
         summary = store.get_run_summary(run_id)
         domains = (
-            store.list_domains_for_run(run_id)[: self.table_result_count]
+            store.list_domains_for_run(run_id)[:MAX_TABLE_RESULT_COUNT]
             if summary is not None and summary.mode == "domain"
             else []
         )
         self._configure_table_columns(domains)
-        self._refresh_domain_filter(store.list_domains_for_run(run_id)[: self.table_result_count])
         self._load_run_activity(store, run_id)
         self.page_index = 0
         self.reload_active_run_page(store=store)
@@ -1138,12 +1175,15 @@ class PriceCrawlerApp(ctk.CTk):
         self.results.clear()
         self.table.delete(*self.table.get_children())
         self._loading_from_store = True
+        self._suppress_table_autosize = True
         try:
             for index, result in page.rows:
                 self.results[index] = result
                 self.update_result_row(index, result)
         finally:
             self._loading_from_store = False
+            self._suppress_table_autosize = False
+        self._autosize_table_columns()
         self._update_page_label()
         self.status_label.configure(
             text=(
@@ -1152,14 +1192,10 @@ class PriceCrawlerApp(ctk.CTk):
         )
 
     def _current_result_query(self) -> ResultQuery:
-        domain_label = (
-            self.filter_domain_var.get() if hasattr(self, "filter_domain_var") else "Tất cả"
-        )
-        domain = "" if domain_label == "Tất cả" else domain_label
         return ResultQuery(
             search=self.filter_search_var.get() if hasattr(self, "filter_search_var") else "",
             status="all",
-            domain=domain,
+            domain="",
             warning_only=False,
             manual_only=False,
             sort_key=self.sort_key,
@@ -1169,22 +1205,37 @@ class PriceCrawlerApp(ctk.CTk):
         )
 
     def _refresh_domain_filter(self, domains: list[str]) -> None:
-        if not hasattr(self, "filter_domain_menu"):
-            return
-        values = ["Tất cả", *domains]
-        current = self.filter_domain_var.get()
-        self.filter_domain_menu.configure(values=values)
-        if current not in values:
-            self.filter_domain_var.set("Tất cả")
+        del domains
 
     def apply_filters(self, *, reset_page: bool = False) -> None:
         if reset_page:
             self.page_index = 0
         self.reload_active_run_page()
 
+    def schedule_apply_filters(self, *, reset_page: bool = False, delay_ms: int = 300) -> None:
+        if self._suspend_filter_trace:
+            return
+        self._pending_filter_reset = self._pending_filter_reset or reset_page
+        if self._filter_after_id is not None:
+            self.after_cancel(self._filter_after_id)
+        self._filter_after_id = self.after(delay_ms, self._run_scheduled_filters)
+
+    def _run_scheduled_filters(self) -> None:
+        self._filter_after_id = None
+        reset_page = self._pending_filter_reset
+        self._pending_filter_reset = False
+        self.apply_filters(reset_page=reset_page)
+
     def clear_filters(self) -> None:
-        self.filter_search_var.set("")
-        self.filter_domain_var.set("Tất cả")
+        if self._filter_after_id is not None:
+            self.after_cancel(self._filter_after_id)
+            self._filter_after_id = None
+        self._pending_filter_reset = False
+        self._suspend_filter_trace = True
+        try:
+            self.filter_search_var.set("")
+        finally:
+            self._suspend_filter_trace = False
         self.page_index = 0
         self.reload_active_run_page()
 
@@ -1644,12 +1695,14 @@ class PriceCrawlerApp(ctk.CTk):
         if not raw_domains.strip():
             return []
         try:
-            return parse_domains(raw_domains, max_domains=self.table_result_count)
+            return parse_domains(raw_domains, max_domains=MAX_TABLE_RESULT_COUNT)
         except ValueError:
             return []
 
     def _configure_table_columns(self, domains: list[str]) -> None:
-        self.table_domains = domains[: self.table_result_count]
+        column_count = len(domains) if domains else self.open_search_result_count
+        self.table_result_count = max(1, min(MAX_TABLE_RESULT_COUNT, column_count))
+        self.table_domains = domains[: self.table_result_count] if domains else []
         labels = self.table_domains or [
             f"Website {idx}" for idx in range(1, self.table_result_count + 1)
         ]
@@ -1878,7 +1931,15 @@ class PriceCrawlerApp(ctk.CTk):
             self.log(f"Đã mở link: {url}")
 
     def _autosize_table_columns(self) -> None:
+        self._autosize_after_id = None
         self._autosize_tree_columns(self.table, max_width=220)
+
+    def _schedule_autosize_table_columns(self, *, delay_ms: int = 120) -> None:
+        if self._suppress_table_autosize:
+            return
+        if self._autosize_after_id is not None:
+            self.after_cancel(self._autosize_after_id)
+        self._autosize_after_id = self.after(delay_ms, self._autosize_table_columns)
 
     def _autosize_tree_columns(self, tree: ttk.Treeview, *, max_width: int = 620) -> None:
         font = tkfont.nametofont("TkDefaultFont")

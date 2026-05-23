@@ -41,6 +41,9 @@ class DomainProfile:
     total_success_count: int = 0
     total_fail_count: int = 0
     notes: str = ""
+    serp_verified_count: int = 0
+    serp_match_count: int = 0
+    serp_fail_count: int = 0
 
 
 @dataclass(slots=True)
@@ -122,7 +125,10 @@ CREATE TABLE IF NOT EXISTS domain_profiles (
     confidence          REAL NOT NULL DEFAULT 0.5,
     total_success_count INTEGER NOT NULL DEFAULT 0,
     total_fail_count    INTEGER NOT NULL DEFAULT 0,
-    notes               TEXT NOT NULL DEFAULT ''
+    notes               TEXT NOT NULL DEFAULT '',
+    serp_verified_count INTEGER NOT NULL DEFAULT 0,
+    serp_match_count    INTEGER NOT NULL DEFAULT 0,
+    serp_fail_count     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS search_patterns (
@@ -223,6 +229,27 @@ class DomainKnowledgeRepository:
     def _ensure_schema(self) -> None:
         conn = self._get_conn()
         conn.executescript(_SCHEMA_SQL)
+        # Migrate existing schema if needed
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA table_info(domain_profiles)")
+        columns = {row["name"] for row in cursor.fetchall()}
+
+        if "serp_verified_count" not in columns:
+            cursor.execute(
+                "ALTER TABLE domain_profiles "
+                "ADD COLUMN serp_verified_count INTEGER NOT NULL DEFAULT 0"
+            )
+        if "serp_match_count" not in columns:
+            cursor.execute(
+                "ALTER TABLE domain_profiles "
+                "ADD COLUMN serp_match_count INTEGER NOT NULL DEFAULT 0"
+            )
+        if "serp_fail_count" not in columns:
+            cursor.execute(
+                "ALTER TABLE domain_profiles "
+                "ADD COLUMN serp_fail_count INTEGER NOT NULL DEFAULT 0"
+            )
+
         conn.commit()
         logger.debug("Domain knowledge DB ready: %s", self._db_path)
 
@@ -240,14 +267,18 @@ class DomainKnowledgeRepository:
         conn.execute(
             """
             INSERT INTO domain_profiles (domain, last_seen_at, confidence,
-                                         total_success_count, total_fail_count, notes)
-            VALUES (?, ?, ?, ?, ?, ?)
+                                         total_success_count, total_fail_count, notes,
+                                         serp_verified_count, serp_match_count, serp_fail_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(domain) DO UPDATE SET
                 last_seen_at = excluded.last_seen_at,
                 confidence = excluded.confidence,
                 total_success_count = excluded.total_success_count,
                 total_fail_count = excluded.total_fail_count,
-                notes = excluded.notes
+                notes = excluded.notes,
+                serp_verified_count = excluded.serp_verified_count,
+                serp_match_count = excluded.serp_match_count,
+                serp_fail_count = excluded.serp_fail_count
             """,
             (
                 profile.domain,
@@ -256,6 +287,9 @@ class DomainKnowledgeRepository:
                 profile.total_success_count,
                 profile.total_fail_count,
                 profile.notes,
+                profile.serp_verified_count,
+                profile.serp_match_count,
+                profile.serp_fail_count,
             ),
         )
         conn.commit()
@@ -323,6 +357,44 @@ class DomainKnowledgeRepository:
                 total_fail_count = total_fail_count + 1,
                 last_seen_at = excluded.last_seen_at,
                 confidence = MAX(0.0, confidence - 0.10)
+            """,
+            (domain, _now_iso()),
+        )
+        conn.commit()
+
+    def record_serp_match(self, domain: str) -> None:
+        """Increment serp_verified_count and serp_match_count for a domain."""
+        conn = self._get_conn()
+        conn.execute(
+            """
+            INSERT INTO domain_profiles
+                (domain, last_seen_at, confidence, total_success_count, total_fail_count,
+                 serp_verified_count, serp_match_count, serp_fail_count)
+            VALUES (?, ?, 0.55, 0, 0, 1, 1, 0)
+            ON CONFLICT(domain) DO UPDATE SET
+                serp_verified_count = serp_verified_count + 1,
+                serp_match_count = serp_match_count + 1,
+                last_seen_at = excluded.last_seen_at,
+                confidence = MIN(1.0, confidence + 0.02)
+            """,
+            (domain, _now_iso()),
+        )
+        conn.commit()
+
+    def record_serp_fail(self, domain: str) -> None:
+        """Increment serp_verified_count and serp_fail_count for a domain."""
+        conn = self._get_conn()
+        conn.execute(
+            """
+            INSERT INTO domain_profiles
+                (domain, last_seen_at, confidence, total_success_count, total_fail_count,
+                 serp_verified_count, serp_match_count, serp_fail_count)
+            VALUES (?, ?, 0.45, 0, 0, 1, 0, 1)
+            ON CONFLICT(domain) DO UPDATE SET
+                serp_verified_count = serp_verified_count + 1,
+                serp_fail_count = serp_fail_count + 1,
+                last_seen_at = excluded.last_seen_at,
+                confidence = MAX(0.0, confidence - 0.05)
             """,
             (domain, _now_iso()),
         )
@@ -676,6 +748,7 @@ class DomainKnowledgeRepository:
 
     @staticmethod
     def _row_to_profile(row: sqlite3.Row) -> DomainProfile:
+        keys = row.keys()
         return DomainProfile(
             id=row["id"],
             domain=row["domain"],
@@ -684,6 +757,9 @@ class DomainKnowledgeRepository:
             total_success_count=row["total_success_count"],
             total_fail_count=row["total_fail_count"],
             notes=row["notes"],
+            serp_verified_count=row["serp_verified_count"] if "serp_verified_count" in keys else 0,
+            serp_match_count=row["serp_match_count"] if "serp_match_count" in keys else 0,
+            serp_fail_count=row["serp_fail_count"] if "serp_fail_count" in keys else 0,
         )
 
     @staticmethod

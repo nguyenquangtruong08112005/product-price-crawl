@@ -45,7 +45,7 @@ def normalize_domain(value: str) -> str:
     return domain
 
 
-def parse_domains(raw_text: str, *, max_domains: int = 5) -> list[str]:
+def parse_domains(raw_text: str, *, max_domains: int = 10) -> list[str]:
     domains: list[str] = []
     seen: set[str] = set()
 

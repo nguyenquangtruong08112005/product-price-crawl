@@ -15,6 +15,8 @@ DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD = 50
 DEFAULT_OUTLIER_LOW_RATIO = 0.55
 DEFAULT_OUTLIER_HIGH_RATIO = 1.75
 DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY = "auto"
+DEFAULT_RESULT_FILTER_MODE = "top_pages"
+RESULT_FILTER_MODES = {"top_pages", "priced_only"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +39,10 @@ class AppConfig:
     outlier_low_ratio: float = DEFAULT_OUTLIER_LOW_RATIO
     outlier_high_ratio: float = DEFAULT_OUTLIER_HIGH_RATIO
     open_search_keyword_concurrency: str = DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY
+    crawl_mode: str = "balanced"
+    verify_ratio: float = 0.1
+    result_filter_mode: str = DEFAULT_RESULT_FILTER_MODE
+
 
     @property
     def has_google_api(self) -> bool:
@@ -122,6 +128,9 @@ def load_config(
     outlier_low_ratio: float | None = None,
     outlier_high_ratio: float | None = None,
     open_search_keyword_concurrency: str | int | None = None,
+    crawl_mode: str | None = None,
+    verify_ratio: float | None = None,
+    result_filter_mode: str | None = None,
 ) -> AppConfig:
     load_dotenv()
     env_concurrency = os.getenv("PRICE_CRAWLER_CONCURRENCY")
@@ -238,5 +247,32 @@ def load_config(
             open_search_keyword_concurrency
             if open_search_keyword_concurrency is not None
             else os.getenv("PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY")
+        ),
+        crawl_mode=(
+            crawl_mode
+            if crawl_mode in {"accuracy", "balanced", "fast"}
+            else (
+                os.getenv("PRICE_CRAWLER_CRAWL_MODE")
+                if os.getenv("PRICE_CRAWLER_CRAWL_MODE") in {"accuracy", "balanced", "fast"}
+                else "balanced"
+            )
+        ),
+        verify_ratio=max(0.0, min(1.0, (
+            verify_ratio
+            if verify_ratio is not None
+            else _float_env(
+                os.getenv("PRICE_CRAWLER_VERIFY_RATIO"),
+                0.1,
+                minimum=0.0,
+            )
+        ))),
+        result_filter_mode=(
+            result_filter_mode
+            if result_filter_mode in RESULT_FILTER_MODES
+            else (
+                os.getenv("PRICE_CRAWLER_RESULT_FILTER_MODE")
+                if os.getenv("PRICE_CRAWLER_RESULT_FILTER_MODE") in RESULT_FILTER_MODES
+                else DEFAULT_RESULT_FILTER_MODE
+            )
         ),
     )

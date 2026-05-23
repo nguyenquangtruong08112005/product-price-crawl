@@ -101,3 +101,23 @@ def test_open_search_keyword_concurrency_argument_overrides_env(monkeypatch):
 
     config = load_config(open_search_keyword_concurrency=2)
     assert config.open_search_keyword_concurrency == "2"
+
+
+def test_crawl_mode_uses_env_and_argument(monkeypatch):
+    assert load_config().crawl_mode == "balanced"
+
+    monkeypatch.setenv("PRICE_CRAWLER_CRAWL_MODE", "fast")
+    assert load_config().crawl_mode == "fast"
+
+    assert load_config(crawl_mode="accuracy").crawl_mode == "accuracy"
+    assert load_config(crawl_mode="bad").crawl_mode == "fast"
+
+
+def test_result_filter_mode_uses_env_and_argument(monkeypatch):
+    assert load_config().result_filter_mode == "top_pages"
+
+    monkeypatch.setenv("PRICE_CRAWLER_RESULT_FILTER_MODE", "priced_only")
+    assert load_config().result_filter_mode == "priced_only"
+
+    assert load_config(result_filter_mode="top_pages").result_filter_mode == "top_pages"
+    assert load_config(result_filter_mode="bad").result_filter_mode == "priced_only"

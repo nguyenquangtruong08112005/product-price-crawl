@@ -19,6 +19,14 @@ class CrawlResult:
     evidence: str = ""
     confidence: float = 0.0
     warning: str = ""
+    source: str = "live"
+    verified: bool = False
+    extracted_at: str = ""
+    verified_at: str | None = None
+    serp_price: int | None = None
+    product_page_price: int | None = None
+    price_delta_percent: float | None = None
+
 
 
 @dataclass(slots=True)

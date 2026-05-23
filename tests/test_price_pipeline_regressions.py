@@ -2,10 +2,28 @@
 
 from bs4 import BeautifulSoup
 
-from price_crawler.core.constants import PRICE_NOT_FOUND
+from price_crawler.core.constants import PRICE_DISCONTINUED, PRICE_NOT_FOUND
 from price_crawler.extractors.pipeline import extract_price_from_html
 from price_crawler.extractors.price import extract_price_from_text
 from price_crawler.extractors.smart_scanner import smart_scan_price
+
+
+def test_discontinued_product_status_overrides_stale_price():
+    html = """
+    <html>
+      <body>
+        <main class="product-detail">
+          <h1>May in Canon LBP2900</h1>
+          <div class="product-status">San pham ngung kinh doanh</div>
+          <section class="product-pricing">
+            <strong>3.990.000 VND</strong>
+          </section>
+        </main>
+      </body>
+    </html>
+    """
+
+    assert extract_price_from_html(html) == PRICE_DISCONTINUED
 
 
 def test_anphat_primary_data_price_beats_promo_discount_amounts():

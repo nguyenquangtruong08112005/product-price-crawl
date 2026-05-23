@@ -74,6 +74,34 @@ py -m venv .venv
 Copy `.env.example` to `.env` only when you need custom runtime settings.
 Do not ship personal API keys in customer builds.
 
+## License And Trial Builds
+
+This public repository uses a proprietary "all rights reserved" license. The
+source is visible for review/demo purposes, but commercial use, resale, and
+redistribution require written permission from the owner.
+
+The app includes a lightweight trial/license layer:
+
+- Without a valid `license.json`, the app runs as a limited trial build.
+- The default trial limit is 10 keywords per run. Override only for internal
+  testing with `PRICE_CRAWLER_TRIAL_MAX_KEYWORDS`.
+- A paid build can validate a signed `license.json` with
+  `PRICE_CRAWLER_LICENSE_SECRET`.
+- The license secret and license issuer tooling must stay outside this public
+  repository.
+- Excel exports include a visible copyright/license notice sheet.
+
+This layer is a delivery-control and deterrence mechanism, not absolute desktop
+DRM. For commercial handoff, combine it with a private build, obfuscation or
+compilation, signed license files, and a controlled release process.
+
+See:
+
+- `LICENSE`
+- `docs/release-checklist.md`
+- `docs/demo-flow.md`
+- `docs/plan/packaging-ownership-trial-plan.md`
+
 ## Configuration
 
 ```env
@@ -94,6 +122,9 @@ GOOGLE_API_KEY=
 GOOGLE_CSE_CX=
 PRICE_CRAWLER_ENABLE_TAVILY=false
 TAVILY_API_KEYS=
+PRICE_CRAWLER_LICENSE_FILE=
+PRICE_CRAWLER_LICENSE_SECRET=
+PRICE_CRAWLER_TRIAL_MAX_KEYWORDS=10
 ```
 
 Notes:

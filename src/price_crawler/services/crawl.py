@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
-import unicodedata
 from collections.abc import Callable
 from datetime import datetime
-from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from price_crawler.browser.manager import BrowserManager
 from price_crawler.core.config import (
@@ -23,6 +22,7 @@ from price_crawler.core.constants import (
     MIN_CREDIBLE_PRICE,
     PRICE_BLOCKED,
     PRICE_CONTACT,
+    PRICE_DISCONTINUED,
     PRICE_ERROR,
     PRICE_NOT_FOUND,
 )
@@ -40,6 +40,7 @@ from price_crawler.core.price_quality import (
     parse_price_value,
     set_price_evidence,
 )
+from price_crawler.core.result_grouping import result_domain
 from price_crawler.domain import (
     CachedSearchPatternExecutor,
     CrawlObservation,
@@ -54,6 +55,23 @@ from price_crawler.output.results_store import CrawlResultStore
 from price_crawler.search import build_provider_chain
 from price_crawler.search.base import ProviderChain, SerpPriceRegistry
 from price_crawler.search.site_search import SiteSearchProvider
+from price_crawler.services.quality import (
+    RESULT_FILTER_PRICED_ONLY,
+    RESULT_FILTER_TOP_PAGES,
+    as_visible_failure,
+    has_numeric_price,
+    is_displayable_result,
+    rejection_reason,
+)
+from price_crawler.services.url_filter import (
+    rank_candidate_urls as _rank_candidate_urls,
+)
+from price_crawler.services.url_filter import (
+    rank_listing_candidate_urls as _rank_listing_candidate_urls,
+)
+from price_crawler.services.url_filter import (
+    url_identity_key as _url_identity_key,
+)
 
 ProgressCallback = Callable[[str], None]
 StopCallback = Callable[[], bool]
@@ -100,6 +118,14 @@ async def run_crawl_job(
         output_path,
     )
     _emit(progress, f"Search providers: {', '.join(chain.available_names)}")
+    _emit(progress, f"Chế độ dò giá: {config.crawl_mode}")
+    _emit(progress, f"Cách chọn kết quả: {config.result_filter_mode}")
+    logger.info(
+        "Crawl policy. crawl_mode=%s verify_ratio=%.3f result_filter_mode=%s",
+        config.crawl_mode,
+        config.verify_ratio,
+        config.result_filter_mode,
+    )
 
     del output_path  # Excel export is user-triggered from the UI, not during crawl.
     result_store = CrawlResultStore()
@@ -140,6 +166,7 @@ async def run_crawl_job(
                         max_products_per_domain_keyword=config.max_products_per_domain_keyword,
                         open_search_candidate_limit=config.open_search_candidate_limit,
                         candidate_extraction_timeout_s=config.candidate_extraction_timeout_s,
+                        result_filter_mode=config.result_filter_mode,
                         progress=progress,
                         should_stop=should_stop,
                         on_keyword_result=on_keyword_result,
@@ -154,6 +181,7 @@ async def run_crawl_job(
                         writer=None,
                         result_store=result_store,
                         run_id=run_id,
+                        domain_repo=domain_repo,
                         progress=progress,
                         should_stop=should_stop,
                         on_keyword_result=on_keyword_result,
@@ -165,6 +193,9 @@ async def run_crawl_job(
                         outlier_low_ratio=config.outlier_low_ratio,
                         outlier_high_ratio=config.outlier_high_ratio,
                         open_search_keyword_concurrency=config.open_search_keyword_concurrency,
+                        crawl_mode=config.crawl_mode,
+                        verify_ratio=config.verify_ratio,
+                        result_filter_mode=config.result_filter_mode,
                         persistent_profile=bool(config.user_data_dir),
                     )
         finally:
@@ -209,6 +240,7 @@ async def _crawl_domain_first(
     max_products_per_domain_keyword: int = DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD,
     open_search_candidate_limit: int = DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
     candidate_extraction_timeout_s: float = DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
     progress: ProgressCallback | None = None,
     should_stop: StopCallback | None = None,
     on_keyword_result: KeywordResultCallback | None = None,
@@ -268,6 +300,7 @@ async def _crawl_domain_first(
                     max_products_per_domain_keyword=max_products_per_domain_keyword,
                     open_search_candidate_limit=open_search_candidate_limit,
                     candidate_extraction_timeout_s=candidate_extraction_timeout_s,
+                    result_filter_mode=result_filter_mode,
                     progress=progress,
                 )
                 results_matrix[keyword].extend(domain_results)
@@ -330,6 +363,7 @@ async def _crawl_keyword_in_session(
     max_products_per_domain_keyword: int = DEFAULT_MAX_PRODUCTS_PER_DOMAIN_KEYWORD,
     open_search_candidate_limit: int = DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
     candidate_extraction_timeout_s: float = DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
     progress: ProgressCallback | None,
 ) -> list[CrawlResult]:
     """Search for a keyword on a domain and extract prices.
@@ -354,6 +388,7 @@ async def _crawl_keyword_in_session(
                 session=session,
                 browser=browser,
                 cloak=cloak,
+                result_filter_mode=result_filter_mode,
                 progress=progress,
             )
             if results:
@@ -383,6 +418,7 @@ async def _crawl_keyword_in_session(
                 session=session,
                 browser=browser,
                 cloak=cloak,
+                result_filter_mode=result_filter_mode,
                 progress=progress,
             )
             if results:
@@ -433,6 +469,7 @@ async def _crawl_keyword_in_session(
                 session=session,
                 browser=browser,
                 cloak=cloak,
+                result_filter_mode=result_filter_mode,
                 progress=progress,
             )
             if results:
@@ -462,6 +499,7 @@ async def _crawl_keyword_in_session(
         min_valid=1,
         candidate_limit=open_search_candidate_limit,
         candidate_timeout_s=candidate_extraction_timeout_s,
+        result_filter_mode=result_filter_mode,
     )
     if results:
         return results
@@ -493,6 +531,7 @@ async def _extract_results_from_listing(
     session: DomainPage | None,
     browser: BrowserManager,
     cloak: CloakExtractor,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
     progress: ProgressCallback | None,
 ) -> list[CrawlResult]:
     """Extract prices from a listing page, using listing prices first.
@@ -558,7 +597,11 @@ async def _extract_results_from_listing(
             )
             results.append(result)
 
-    return [r for r in results if _is_displayable_result(r)]
+    return [
+        r
+        for r in results
+        if _is_displayable_result(r, result_filter_mode=result_filter_mode)
+    ]
 
 
 def _record_domain_observation(
@@ -595,6 +638,9 @@ async def _extract_product_price(
     allow_browser_fallback: bool = True,
     http_timeout_s: float | None = None,
     keyword: str = "",
+    crawl_mode: str = "balanced",
+    verify_ratio: float = 0.1,
+    domain_repo: DomainKnowledgeRepository | None = None,
 ) -> CrawlResult:
     """Extract price from a product page URL.
 
@@ -613,18 +659,27 @@ async def _extract_product_price(
         session is not None,
         cloak.available,
     )
-    
-    # Check SerpPriceRegistry first
-    serp_data = SerpPriceRegistry.get(url)
-    if serp_data:
-        price, evidence = serp_data
-        logger.info("EXTRACT_SERP_CACHE_HIT url=%s price=%s", url, price)
-        return CrawlResult(
+    # SERP price is useful for large jobs, but it is not equal to a product-page
+    # observation. Only fast mode may short-circuit before opening the page.
+    serp_data = SerpPriceRegistry.get(keyword, url)
+    if (
+        serp_data
+        and crawl_mode == "fast"
+        and not _should_verify_serp_price(
+            keyword=keyword,
             url=url,
-            price=price,
-            status=STATUS_OK,
-            evidence=evidence,
-            confidence=0.85,
+            verify_ratio=verify_ratio,
+        )
+    ):
+        price, evidence = serp_data
+        logger.info("SERP_ACCEPT_FAST_MODE keyword=%s url=%s price=%s", keyword, url, price)
+        return _serp_price_result(url=url, price=price, evidence=evidence, confidence=0.78)
+    if serp_data and crawl_mode == "fast":
+        logger.info(
+            "SERP_SAMPLE_VERIFY keyword=%s url=%s verify_ratio=%.3f",
+            keyword,
+            url,
+            verify_ratio,
         )
 
     metadata = {"warning": ""}
@@ -641,12 +696,16 @@ async def _extract_product_price(
                 price,
                 time.perf_counter() - started_at,
             )
-            return set_price_evidence(
-                CrawlResult(
-                    url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+            return _mark_product_page_result(
+                set_price_evidence(
+                    CrawlResult(
+                        url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+                    ),
+                    evidence="http_product_page",
+                    confidence=0.9,
                 ),
-                evidence="http_product_page",
-                confidence=0.9,
+                serp_data=serp_data,
+                domain_repo=domain_repo,
             )
 
         if not allow_browser_fallback:
@@ -656,11 +715,18 @@ async def _extract_product_price(
                 url,
                 time.perf_counter() - started_at,
             )
-            return CrawlResult(
+            fallback = CrawlResult(
                 url=url,
                 price=PRICE_NOT_FOUND,
                 status=STATUS_NOT_FOUND,
                 warning=metadata.get("warning", ""),
+            )
+            return _serp_fallback_or_result(
+                fallback,
+                serp_data=serp_data,
+                url=url,
+                keyword=keyword,
+                crawl_mode=crawl_mode,
             )
 
         # ② DomainPage session — reuses existing tab (no new tab)
@@ -674,12 +740,19 @@ async def _extract_product_price(
                     price,
                     time.perf_counter() - started_at,
                 )
-                return set_price_evidence(
-                    CrawlResult(
-                        url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+                return _mark_product_page_result(
+                    set_price_evidence(
+                        CrawlResult(
+                            url=url,
+                            price=price,
+                            status=STATUS_OK,
+                            warning=metadata.get("warning", ""),
+                        ),
+                        evidence="browser_session_product_page",
+                        confidence=0.85,
                     ),
-                    evidence="browser_session_product_page",
-                    confidence=0.85,
+                    serp_data=serp_data,
+                    domain_repo=domain_repo,
                 )
             logger.info("EXTRACT_STAGE_MISS stage=session url=%s", url)
 
@@ -696,12 +769,19 @@ async def _extract_product_price(
                     price,
                     time.perf_counter() - started_at,
                 )
-                return set_price_evidence(
-                    CrawlResult(
-                        url=url, price=price, status=STATUS_OK, warning=metadata.get("warning", "")
+                return _mark_product_page_result(
+                    set_price_evidence(
+                        CrawlResult(
+                            url=url,
+                            price=price,
+                            status=STATUS_OK,
+                            warning=metadata.get("warning", ""),
+                        ),
+                        evidence="cloak_product_page",
+                        confidence=0.8,
                     ),
-                    evidence="cloak_product_page",
-                    confidence=0.8,
+                    serp_data=serp_data,
+                    domain_repo=domain_repo,
                 )
             logger.info("EXTRACT_STAGE_MISS stage=cloak url=%s", url)
 
@@ -738,10 +818,28 @@ async def _extract_product_price(
             status,
             time.perf_counter() - started_at,
         )
-        return set_price_evidence(
-            CrawlResult(url=url, price=price, status=status, warning=metadata.get("warning", "")),
-            evidence="playwright_product_page",
+        result = set_price_evidence(
+            CrawlResult(
+                url=url,
+                price=price,
+                status=status,
+                warning=metadata.get("warning", ""),
+            ),
+            evidence="playwright_product_page" if status == STATUS_OK else "playwright_failed",
             confidence=0.75 if status == STATUS_OK else 0.0,
+        )
+        if _is_displayable_result(result):
+            return _mark_product_page_result(
+                result,
+                serp_data=serp_data,
+                domain_repo=domain_repo,
+            )
+        return _serp_fallback_or_result(
+            result,
+            serp_data=serp_data,
+            url=url,
+            keyword=keyword,
+            crawl_mode=crawl_mode,
         )
 
     except Exception as exc:
@@ -750,11 +848,18 @@ async def _extract_product_price(
             url,
             time.perf_counter() - started_at,
         )
-        return CrawlResult(
+        fallback = CrawlResult(
             url=url,
             price=PRICE_ERROR,
             status=STATUS_ERROR,
             error=str(exc),
+        )
+        return _serp_fallback_or_result(
+            fallback,
+            serp_data=serp_data,
+            url=url,
+            keyword=keyword,
+            crawl_mode=crawl_mode,
         )
 
 
@@ -763,7 +868,131 @@ async def _extract_product_price(
 # ------------------------------------------------------------------
 
 
-def _is_displayable_result(result: CrawlResult) -> bool:
+def _serp_price_result(
+    *,
+    url: str,
+    price: str,
+    evidence: str,
+    confidence: float,
+) -> CrawlResult:
+    numeric_price = parse_price_value(price)
+    return CrawlResult(
+        url=url,
+        price=price,
+        status=STATUS_OK,
+        evidence=evidence,
+        confidence=confidence,
+        warning="Giá từ Google, chưa xác minh trực tiếp",
+        source="google_serp",
+        verified=False,
+        extracted_at=_completed_at(),
+        serp_price=numeric_price,
+    )
+
+
+def _serp_fallback_or_result(
+    fallback: CrawlResult,
+    *,
+    serp_data: tuple[str, str] | None,
+    url: str,
+    keyword: str,
+    crawl_mode: str,
+) -> CrawlResult:
+    if fallback.price in (PRICE_CONTACT, PRICE_DISCONTINUED):
+        logger.info(
+            "SERP_FALLBACK_SKIPPED_STATUS_ONLY keyword=%s url=%s price=%s mode=%s",
+            keyword,
+            url,
+            fallback.price,
+            crawl_mode,
+        )
+        return fallback
+    if serp_data and crawl_mode in {"balanced", "fast"}:
+        price, evidence = serp_data
+        logger.info(
+            "SERP_ACCEPT_FALLBACK keyword=%s url=%s price=%s fallback_status=%s mode=%s",
+            keyword,
+            url,
+            price,
+            fallback.status,
+            crawl_mode,
+        )
+        return _serp_price_result(url=url, price=price, evidence=evidence, confidence=0.68)
+    return fallback
+
+
+def _should_verify_serp_price(*, keyword: str, url: str, verify_ratio: float) -> bool:
+    if verify_ratio <= 0:
+        return False
+    if verify_ratio >= 1:
+        return True
+    raw = f"{keyword}\n{_url_identity_key(url)}".encode("utf-8", errors="ignore")
+    bucket = int.from_bytes(hashlib.sha256(raw).digest()[:4], "big") / 0xFFFFFFFF
+    return bucket < verify_ratio
+
+
+def _mark_product_page_result(
+    result: CrawlResult,
+    *,
+    serp_data: tuple[str, str] | None,
+    domain_repo: DomainKnowledgeRepository | None = None,
+) -> CrawlResult:
+    result.source = "product_page"
+    result.verified = True
+    result.extracted_at = result.extracted_at or _completed_at()
+    result.verified_at = result.verified_at or result.extracted_at
+    result.product_page_price = parse_price_value(result.price)
+
+    if serp_data:
+        serp_price, _evidence = serp_data
+        result.serp_price = parse_price_value(serp_price)
+        if result.product_page_price and result.serp_price:
+            delta = abs(result.product_page_price - result.serp_price) / result.serp_price * 100
+            result.price_delta_percent = round(delta, 2)
+            if delta > 7:
+                warning = f"Giá Google lệch {delta:.1f}% so với trang sản phẩm"
+                result.warning = f"{result.warning}; {warning}" if result.warning else warning
+                logger.info(
+                    "SERP_VERIFY_MISMATCH url=%s serp_price=%s page_price=%s delta=%.2f",
+                    result.url,
+                    result.serp_price,
+                    result.product_page_price,
+                    delta,
+                )
+            else:
+                logger.info(
+                    "SERP_VERIFY_MATCH url=%s serp_price=%s page_price=%s delta=%.2f",
+                    result.url,
+                    result.serp_price,
+                    result.product_page_price,
+                    delta,
+                )
+            if domain_repo is not None:
+                _record_serp_verification(domain_repo, result)
+    return result
+
+
+def _record_serp_verification(
+    domain_repo: DomainKnowledgeRepository,
+    result: CrawlResult,
+) -> None:
+    domain = result_domain(result)
+    if not domain or domain == "unknown" or result.price_delta_percent is None:
+        return
+    try:
+        if result.price_delta_percent <= 7:
+            domain_repo.record_serp_match(domain)
+        else:
+            domain_repo.record_serp_fail(domain)
+    except Exception:
+        logger.debug("Failed to record SERP verification for domain=%s", domain, exc_info=True)
+
+
+def _is_displayable_result(
+    result: CrawlResult,
+    *,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
+) -> bool:
     """Return True if the CrawlResult is valid/displayable (includes contact info).
 
     A result is rejected when:
@@ -771,6 +1000,7 @@ def _is_displayable_result(result: CrawlResult) -> bool:
     - Price is missing or indicates a block/error.
     - Price is a number below the credible threshold.
     """
+    return is_displayable_result(result, result_filter_mode=result_filter_mode)
     if result.status in (STATUS_BLOCKED, STATUS_ERROR):
         return False
     if not result.price:
@@ -794,6 +1024,7 @@ def _is_displayable_result(result: CrawlResult) -> bool:
 
 
 def _has_numeric_price(result: CrawlResult) -> bool:
+    return has_numeric_price(result)
     """Return True if the result has a valid numeric price (not Contact/Call/Liên hệ)."""
     if result.status in (STATUS_BLOCKED, STATUS_ERROR):
         return False
@@ -811,47 +1042,6 @@ def _has_numeric_price(result: CrawlResult) -> bool:
         return bool(digits) and int(digits) >= MIN_CREDIBLE_PRICE
 
 
-_TRACKING_QUERY_KEYS = {
-    "fbclid",
-    "gclid",
-    "dclid",
-    "gbraid",
-    "wbraid",
-    "mc_cid",
-    "mc_eid",
-    "msclkid",
-    "srsltid",
-}
-
-
-def _url_identity_key(url: str | None) -> str:
-    """Return a stable key for product URL de-duplication.
-
-    Search engines often return the same product URL twice, with one result
-    carrying tracking query parameters such as ``srsltid`` or ``utm_*``.
-    Keep meaningful query parameters, but ignore known tracking noise.
-    """
-    if not url:
-        return ""
-    try:
-        parsed = urlparse(url.strip())
-    except Exception:
-        return url.strip()
-
-    query_pairs = []
-    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
-        key_lower = key.lower()
-        if key_lower.startswith("utm_") or key_lower in _TRACKING_QUERY_KEYS:
-            continue
-        query_pairs.append((key, value))
-
-    scheme = (parsed.scheme or "https").lower()
-    netloc = parsed.netloc.lower()
-    path = parsed.path.rstrip("/") or parsed.path
-    query = urlencode(sorted(query_pairs), doseq=True)
-    return urlunparse((scheme, netloc, path, "", query, ""))
-
-
 async def _try_candidates(
     urls: list[str],
     *,
@@ -864,6 +1054,10 @@ async def _try_candidates(
     allow_browser_fallback: bool = True,
     http_timeout_s: float | None = None,
     candidate_timeout_s: float | None = None,
+    crawl_mode: str = "balanced",
+    verify_ratio: float = 0.1,
+    domain_repo: DomainKnowledgeRepository | None = None,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
 ) -> list[CrawlResult]:
     """Try candidate URLs one-by-one until *min_valid* good results are found.
 
@@ -896,6 +1090,9 @@ async def _try_candidates(
                     allow_browser_fallback=allow_browser_fallback,
                     http_timeout_s=http_timeout_s,
                     keyword=keyword,
+                    crawl_mode=crawl_mode,
+                    verify_ratio=verify_ratio,
+                    domain_repo=domain_repo,
                 ),
                 timeout=candidate_timeout_s,
             )
@@ -914,7 +1111,7 @@ async def _try_candidates(
                 error="candidate_timeout",
             )
 
-        if _is_displayable_result(result):
+        if _is_displayable_result(result, result_filter_mode=result_filter_mode):
             valid.append(result)
             numeric_count = sum(1 for r in valid if _has_numeric_price(r))
             logger.info(
@@ -958,6 +1155,10 @@ async def _try_candidates_parallel(
     allow_browser_fallback: bool = True,
     http_timeout_s: float | None = None,
     candidate_timeout_s: float | None = None,
+    crawl_mode: str = "balanced",
+    verify_ratio: float = 0.1,
+    domain_repo: DomainKnowledgeRepository | None = None,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
 ) -> list[CrawlResult]:
     """Try candidate URLs concurrently with a small cap.
 
@@ -977,6 +1178,10 @@ async def _try_candidates_parallel(
             allow_browser_fallback=allow_browser_fallback,
             http_timeout_s=http_timeout_s,
             candidate_timeout_s=candidate_timeout_s,
+            crawl_mode=crawl_mode,
+            verify_ratio=verify_ratio,
+            domain_repo=domain_repo,
+            result_filter_mode=result_filter_mode,
         )
 
     semaphore = asyncio.Semaphore(candidate_concurrency)
@@ -994,6 +1199,9 @@ async def _try_candidates_parallel(
                         allow_browser_fallback=allow_browser_fallback,
                         http_timeout_s=http_timeout_s,
                         keyword=keyword,
+                        crawl_mode=crawl_mode,
+                        verify_ratio=verify_ratio,
+                        domain_repo=domain_repo,
                     ),
                     timeout=candidate_timeout_s,
                 )
@@ -1033,7 +1241,7 @@ async def _try_candidates_parallel(
     try:
         for completed in asyncio.as_completed(tasks):
             idx, result = await completed
-            if _is_displayable_result(result):
+            if _is_displayable_result(result, result_filter_mode=result_filter_mode):
                 valid.append((idx, result))
                 numeric_count = sum(1 for _, r in valid if _has_numeric_price(r))
                 logger.info(
@@ -1084,6 +1292,7 @@ async def _search_domain_with_listing_fallback(
     min_valid: int,
     candidate_limit: int = DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
     candidate_timeout_s: float | None = DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
 ) -> list[CrawlResult]:
     """Search one domain, then parse provider category/listing URLs if needed.
 
@@ -1097,10 +1306,11 @@ async def _search_domain_with_listing_fallback(
     invalid_fillers: list[CrawlResult] = []
     seen_urls: set[str] = set()
 
+    provider_candidate_limit = max(candidate_limit, min_valid * 2)
     async for provider_name, urls in chain.iter_search(
         keyword,
         domain=domain,
-        limit=candidate_limit,
+        limit=provider_candidate_limit,
         on_status=progress,
     ):
         logger.info(
@@ -1124,9 +1334,18 @@ async def _search_domain_with_listing_fallback(
                 progress=progress,
                 min_valid=max(1, min_valid - numeric_count),
                 candidate_timeout_s=candidate_timeout_s,
+                result_filter_mode=result_filter_mode,
             )
-            provider_valid = [r for r in provider_results if _is_displayable_result(r)]
-            provider_invalid = [r for r in provider_results if not _is_displayable_result(r)]
+            provider_valid = [
+                r
+                for r in provider_results
+                if _is_displayable_result(r, result_filter_mode=result_filter_mode)
+            ]
+            provider_invalid = [
+                r
+                for r in provider_results
+                if not _is_displayable_result(r, result_filter_mode=result_filter_mode)
+            ]
             for result in provider_valid:
                 result_key = _url_identity_key(result.url)
                 if result_key not in seen_urls:
@@ -1174,6 +1393,7 @@ async def _search_domain_with_listing_fallback(
                 session=session,
                 browser=browser,
                 cloak=cloak,
+                result_filter_mode=result_filter_mode,
                 progress=progress,
             )
             if listing_results:
@@ -1193,6 +1413,8 @@ async def _search_domain_with_listing_fallback(
     if numeric_count >= min_valid:
         return valid
     needed = max(0, min_valid - numeric_count)
+    if result_filter_mode == RESULT_FILTER_PRICED_ONLY:
+        return valid
     return [*valid, *invalid_fillers[:needed]]
 
 
@@ -1212,16 +1434,21 @@ async def _search_with_quality_gate(
     candidate_limit: int = DEFAULT_OPEN_SEARCH_CANDIDATE_LIMIT,
     candidate_timeout_s: float | None = DEFAULT_CANDIDATE_EXTRACTION_TIMEOUT_S,
     exclude_urls: set[str] | None = None,
+    crawl_mode: str = "balanced",
+    verify_ratio: float = 0.1,
+    domain_repo: DomainKnowledgeRepository | None = None,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
 ) -> list[CrawlResult]:
     """Search providers sequentially and stop only after validated prices."""
     valid: list[CrawlResult] = []
     invalid_fillers: list[CrawlResult] = []
     seen_urls: set[str] = {_url_identity_key(url) for url in exclude_urls or set()}
+    provider_candidate_limit = max(candidate_limit, min_valid * 2)
 
     async for provider_name, urls in chain.iter_search(
         keyword,
         domain=domain,
-        limit=candidate_limit,
+        limit=provider_candidate_limit,
         on_status=progress,
     ):
         logger.info(
@@ -1251,9 +1478,9 @@ async def _search_with_quality_gate(
             continue
         provider_valid_count = 0
         provider_attempted = 0
-        ranked_candidates = [url for url in ranked if _url_identity_key(url) not in seen_urls][
-            :candidate_limit
-        ]
+        ranked_candidates = [
+            url for url in ranked if _url_identity_key(url) not in seen_urls
+        ][:provider_candidate_limit]
         if not ranked_candidates:
             logger.info(
                 "Provider %s has no unseen URL candidates for keyword=%s",
@@ -1276,7 +1503,7 @@ async def _search_with_quality_gate(
                 len(batch),
                 remaining_needed,
                 provider_attempted,
-                min(candidate_limit, len(ranked)),
+                min(provider_candidate_limit, len(ranked)),
             )
             provider_results = await _try_candidates_parallel(
                 batch,
@@ -1290,10 +1517,22 @@ async def _search_with_quality_gate(
                 allow_browser_fallback=allow_browser_fallback,
                 http_timeout_s=http_timeout_s,
                 candidate_timeout_s=candidate_timeout_s,
+                crawl_mode=crawl_mode,
+                verify_ratio=verify_ratio,
+                domain_repo=domain_repo,
+                result_filter_mode=result_filter_mode,
             )
 
-            provider_valid = [r for r in provider_results if _is_displayable_result(r)]
-            provider_invalid = [r for r in provider_results if not _is_displayable_result(r)]
+            provider_valid = [
+                r
+                for r in provider_results
+                if _is_displayable_result(r, result_filter_mode=result_filter_mode)
+            ]
+            provider_invalid = [
+                r
+                for r in provider_results
+                if not _is_displayable_result(r, result_filter_mode=result_filter_mode)
+            ]
             if provider_valid:
                 provider_valid_count += len(provider_valid)
                 for result in provider_valid:
@@ -1344,16 +1583,27 @@ async def _search_with_quality_gate(
         return valid
 
     needed = max(0, min_valid - numeric_count)
+    if result_filter_mode == RESULT_FILTER_PRICED_ONLY:
+        if needed:
+            _emit(
+                progress,
+                f"    Chỉ lấy được {numeric_count}/{min_valid} trang có giá; "
+                "đã bỏ qua trang Liên hệ hoặc Ngừng kinh doanh.",
+            )
+        return valid
     if needed:
+        fill_count = min(needed, len(invalid_fillers))
         _emit(
             progress,
-            f"    Chỉ lấy được {len(valid)} ({numeric_count} số) /{min_valid} giá hợp lệ; "
-            f"điền thêm {min(needed, len(invalid_fillers))} URL liên quan bị thiếu giá.",
+            f"    Chỉ lấy được {len(valid)} ({numeric_count} số)"
+            f" /{min_valid} giá hợp lệ; điền thêm {fill_count}"
+            " URL liên quan bị thiếu giá.",
         )
     return [*valid, *invalid_fillers[:needed]]
 
 
 def _rejection_reason(result: CrawlResult) -> str:
+    return rejection_reason(result)
     """Human-readable reason why a CrawlResult was rejected."""
     if result.status == STATUS_BLOCKED:
         return "blocked"
@@ -1374,6 +1624,7 @@ def _rejection_reason(result: CrawlResult) -> str:
 
 
 def _as_visible_failure(result: CrawlResult) -> CrawlResult:
+    return as_visible_failure(result)
     """Keep a relevant URL visible when price extraction failed."""
     if result.status == STATUS_BLOCKED:
         price = PRICE_BLOCKED
@@ -1444,6 +1695,204 @@ def _detect_outlier_results(
     return outliers
 
 
+def _peer_price_window(
+    results: list[CrawlResult],
+    *,
+    outlier_low_ratio: float,
+    outlier_high_ratio: float,
+) -> tuple[int, int, int] | None:
+    values: list[int] = []
+    for result in results:
+        if result.status != STATUS_OK:
+            continue
+        value = parse_price_value(result.price)
+        if value is not None:
+            values.append(value)
+
+    if len(values) < 3:
+        return None
+
+    from statistics import median as _median
+
+    peer_median = int(_median(values))
+    if peer_median <= 0:
+        return None
+    return (
+        peer_median,
+        int(peer_median * outlier_low_ratio),
+        int(peer_median * outlier_high_ratio),
+    )
+
+
+def _fails_peer_median_guard(
+    result: CrawlResult,
+    peer_window: tuple[int, int, int] | None,
+) -> tuple[bool, int | None]:
+    if peer_window is None:
+        return False, None
+    value = parse_price_value(result.price)
+    if value is None:
+        return False, None
+    peer_median, low_cutoff, high_cutoff = peer_window
+    return value < low_cutoff or value > high_cutoff, peer_median
+
+
+async def _replace_open_search_outliers(
+    *,
+    keyword: str,
+    kw_results: list[CrawlResult],
+    chain: ProviderChain,
+    browser: BrowserManager,
+    cloak: CloakExtractor,
+    domain_repo: DomainKnowledgeRepository | None,
+    progress: ProgressCallback | None,
+    candidate_concurrency: int,
+    open_search_candidate_limit: int,
+    candidate_extraction_timeout_s: float,
+    open_search_http_timeout_s: float,
+    outlier_low_ratio: float,
+    outlier_high_ratio: float,
+    crawl_mode: str,
+    verify_ratio: float,
+    result_filter_mode: str,
+) -> list[CrawlResult]:
+    rejected_outlier_keys: set[str] = set()
+    max_rounds = 2
+    max_replacement_attempts = max(2, open_search_candidate_limit)
+
+    for _round in range(1, max_rounds + 1):
+        outliers = _detect_outlier_results(
+            kw_results,
+            outlier_low_ratio=outlier_low_ratio,
+            outlier_high_ratio=outlier_high_ratio,
+        )
+        if not outliers:
+            break
+
+        current_outlier_keys = {_url_identity_key(r.url) for r in outliers if r.url}
+        rejected_outlier_keys.update(current_outlier_keys)
+        outlier_urls = {r.url for r in outliers}
+        kept = [
+            r
+            for r in kw_results
+            if not r.url or _url_identity_key(r.url) not in current_outlier_keys
+        ]
+        need = len(outliers)
+
+        _emit(
+            progress,
+            f"    Phát hiện {need} giá bất thường (round {_round}), tìm thay thế...",
+        )
+        logger.info(
+            "OUTLIER_REPLACE_START keyword=%s round=%d outlier_count=%d outlier_urls=%s",
+            keyword,
+            _round,
+            need,
+            list(outlier_urls),
+        )
+
+        new_valid: list[CrawlResult] = []
+        attempts = 0
+        while len(new_valid) < need and attempts < max_replacement_attempts:
+            attempts += 1
+            already_seen = {
+                _url_identity_key(r.url)
+                for r in [*kw_results, *new_valid]
+                if r.url
+            }
+            already_seen.update(rejected_outlier_keys)
+            before_rejected_count = len(rejected_outlier_keys)
+
+            replacements = await _search_with_quality_gate(
+                chain=chain,
+                keyword=keyword,
+                domain=None,
+                session=None,
+                browser=browser,
+                cloak=cloak,
+                progress=progress,
+                min_valid=need - len(new_valid),
+                candidate_concurrency=max(1, candidate_concurrency),
+                allow_browser_fallback=True,
+                http_timeout_s=open_search_http_timeout_s,
+                candidate_limit=open_search_candidate_limit,
+                candidate_timeout_s=candidate_extraction_timeout_s,
+                exclude_urls=already_seen,
+                crawl_mode=crawl_mode,
+                verify_ratio=verify_ratio,
+                domain_repo=domain_repo,
+                result_filter_mode=result_filter_mode,
+            )
+            if not replacements:
+                break
+
+            accepted_this_attempt = 0
+            peer_window = _peer_price_window(
+                [*kept, *new_valid],
+                outlier_low_ratio=outlier_low_ratio,
+                outlier_high_ratio=outlier_high_ratio,
+            )
+            for replacement in replacements:
+                replacement_key = _url_identity_key(replacement.url)
+                if not replacement_key or replacement_key in already_seen:
+                    continue
+                if not _is_displayable_result(
+                    replacement,
+                    result_filter_mode=result_filter_mode,
+                ):
+                    continue
+
+                is_outlier, peer_median = _fails_peer_median_guard(
+                    replacement,
+                    peer_window,
+                )
+                if is_outlier:
+                    rejected_outlier_keys.add(replacement_key)
+                    logger.info(
+                        "OUTLIER_REPLACE_REJECT_PEER_GUARD "
+                        "keyword=%s round=%d price=%s median=%s url=%s",
+                        keyword,
+                        _round,
+                        replacement.price,
+                        peer_median,
+                        replacement.url,
+                    )
+                    continue
+
+                new_valid.append(replacement)
+                accepted_this_attempt += 1
+                if len(new_valid) >= need:
+                    break
+
+            if accepted_this_attempt == 0 and len(rejected_outlier_keys) == before_rejected_count:
+                break
+
+        logger.info(
+            "OUTLIER_REPLACE_DONE keyword=%s round=%d replacements_found=%d rejected_keys=%d",
+            keyword,
+            _round,
+            len(new_valid),
+            len(rejected_outlier_keys),
+        )
+
+        kw_results = kept + new_valid
+        if not new_valid:
+            _emit(
+                progress,
+                "    Không tìm được giá thay thế; "
+                f"loại {need} giá bất thường khỏi Summary.",
+            )
+            logger.info(
+                "OUTLIER_REPLACE_MISSING keyword=%s round=%d dropped=%d",
+                keyword,
+                _round,
+                need,
+            )
+            break
+
+    return kw_results
+
+
 # ------------------------------------------------------------------
 # Open-search mode  (no domain list — with quality gate)
 # ------------------------------------------------------------------
@@ -1459,6 +1908,7 @@ async def _crawl_open_search(
     writer: ExcelWriter | None = None,
     result_store: CrawlResultStore | None = None,
     run_id: int | None = None,
+    domain_repo: DomainKnowledgeRepository | None = None,
     progress: ProgressCallback | None = None,
     should_stop: StopCallback | None = None,
     on_keyword_result: KeywordResultCallback | None = None,
@@ -1470,6 +1920,9 @@ async def _crawl_open_search(
     outlier_low_ratio: float = 0.55,
     outlier_high_ratio: float = 1.75,
     open_search_keyword_concurrency: str | int = DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
+    crawl_mode: str = "balanced",
+    verify_ratio: float = 0.1,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
     persistent_profile: bool = False,
 ) -> list[KeywordResult]:
     """Fallback: keyword-first open search when no domains specified."""
@@ -1488,6 +1941,7 @@ async def _crawl_open_search(
             writer=writer,
             result_store=result_store,
             run_id=run_id,
+            domain_repo=domain_repo,
             progress=progress,
             should_stop=should_stop,
             on_keyword_result=on_keyword_result,
@@ -1499,6 +1953,9 @@ async def _crawl_open_search(
             open_search_http_timeout_s=open_search_http_timeout_s,
             outlier_low_ratio=outlier_low_ratio,
             outlier_high_ratio=outlier_high_ratio,
+            crawl_mode=crawl_mode,
+            verify_ratio=verify_ratio,
+            result_filter_mode=result_filter_mode,
         )
     logger.info(
         "OPEN_SEARCH_SCHEDULER keywords=%d keyword_concurrency=1 "
@@ -1532,79 +1989,30 @@ async def _crawl_open_search(
             http_timeout_s=open_search_http_timeout_s,
             candidate_limit=open_search_candidate_limit,
             candidate_timeout_s=candidate_extraction_timeout_s,
+            crawl_mode=crawl_mode,
+            verify_ratio=verify_ratio,
+            result_filter_mode=result_filter_mode,
         )
 
-        # ── Outlier replacement (max 2 rounds) ──────────────────
-        _MAX_OUTLIER_ROUNDS = 2
-        for _round in range(1, _MAX_OUTLIER_ROUNDS + 1):
-            outliers = _detect_outlier_results(
-                kw_results,
-                outlier_low_ratio=outlier_low_ratio,
-                outlier_high_ratio=outlier_high_ratio,
-            )
-            if not outliers:
-                break
-
-            outlier_urls = {r.url for r in outliers}
-            already_seen = {_url_identity_key(r.url) for r in kw_results if r.url}
-            kept = [r for r in kw_results if r.url not in outlier_urls]
-            need = len(outliers)
-
-            _emit(
-                progress,
-                f"    Phát hiện {need} giá bất thường (round {_round}), tìm thay thế...",
-            )
-            logger.info(
-                "OUTLIER_REPLACE_START keyword=%s round=%d outlier_count=%d outlier_urls=%s",
-                keyword,
-                _round,
-                need,
-                list(outlier_urls),
-            )
-
-            replacements = await _search_with_quality_gate(
-                chain=chain,
-                keyword=keyword,
-                domain=None,
-                session=None,
-                browser=browser,
-                cloak=cloak,
-                progress=progress,
-                min_valid=need,
-                candidate_concurrency=max(1, candidate_concurrency),
-                allow_browser_fallback=True,
-                http_timeout_s=open_search_http_timeout_s,
-                candidate_limit=open_search_candidate_limit,
-                candidate_timeout_s=candidate_extraction_timeout_s,
-                exclude_urls=already_seen,
-            )
-
-            new_valid = [
-                r
-                for r in replacements
-                if _is_displayable_result(r) and _url_identity_key(r.url) not in already_seen
-            ]
-            logger.info(
-                "OUTLIER_REPLACE_DONE keyword=%s round=%d replacements_found=%d",
-                keyword,
-                _round,
-                len(new_valid),
-            )
-
-            kw_results = kept + new_valid
-            if not new_valid:
-                _emit(
-                    progress,
-                    f"    Không tìm được giá thay thế; loại {need} giá bất thường khỏi Summary.",
-                )
-                logger.info(
-                    "OUTLIER_REPLACE_MISSING keyword=%s round=%d dropped=%d",
-                    keyword,
-                    _round,
-                    need,
-                )
-                break
-
+        # Outlier replacement (max 2 rounds).
+        kw_results = await _replace_open_search_outliers(
+            keyword=keyword,
+            kw_results=kw_results,
+            chain=chain,
+            browser=browser,
+            cloak=cloak,
+            domain_repo=domain_repo,
+            progress=progress,
+            candidate_concurrency=max(1, candidate_concurrency),
+            open_search_candidate_limit=open_search_candidate_limit,
+            candidate_extraction_timeout_s=candidate_extraction_timeout_s,
+            open_search_http_timeout_s=open_search_http_timeout_s,
+            outlier_low_ratio=outlier_low_ratio,
+            outlier_high_ratio=outlier_high_ratio,
+            crawl_mode=crawl_mode,
+            verify_ratio=verify_ratio,
+            result_filter_mode=result_filter_mode,
+        )
         elapsed = time.perf_counter() - started_at
         kw_results = annotate_price_outliers(
             keyword,
@@ -1677,6 +2085,7 @@ async def _crawl_open_search_parallel(
     writer: ExcelWriter | None,
     result_store: CrawlResultStore | None,
     run_id: int | None,
+    domain_repo: DomainKnowledgeRepository | None,
     progress: ProgressCallback | None,
     should_stop: StopCallback | None,
     on_keyword_result: KeywordResultCallback | None,
@@ -1688,6 +2097,9 @@ async def _crawl_open_search_parallel(
     open_search_http_timeout_s: float,
     outlier_low_ratio: float,
     outlier_high_ratio: float,
+    crawl_mode: str,
+    verify_ratio: float,
+    result_filter_mode: str,
 ) -> list[KeywordResult]:
     per_keyword_candidate_concurrency = max(1, candidate_concurrency // keyword_concurrency)
     logger.info(
@@ -1751,6 +2163,7 @@ async def _crawl_open_search_parallel(
                     chain=chain,
                     browser=browser,
                     cloak=cloak,
+                    domain_repo=domain_repo,
                     progress=progress,
                     candidate_concurrency=per_keyword_candidate_concurrency,
                     open_search_candidate_limit=open_search_candidate_limit,
@@ -1759,6 +2172,9 @@ async def _crawl_open_search_parallel(
                     open_search_http_timeout_s=open_search_http_timeout_s,
                     outlier_low_ratio=outlier_low_ratio,
                     outlier_high_ratio=outlier_high_ratio,
+                    crawl_mode=crawl_mode,
+                    verify_ratio=verify_ratio,
+                    result_filter_mode=result_filter_mode,
                 )
                 await finish_keyword(index, result)
             finally:
@@ -1779,6 +2195,7 @@ async def _crawl_one_open_search_keyword(
     chain: ProviderChain,
     browser: BrowserManager,
     cloak: CloakExtractor,
+    domain_repo: DomainKnowledgeRepository | None,
     progress: ProgressCallback | None,
     candidate_concurrency: int,
     open_search_candidate_limit: int,
@@ -1787,6 +2204,9 @@ async def _crawl_one_open_search_keyword(
     open_search_http_timeout_s: float,
     outlier_low_ratio: float,
     outlier_high_ratio: float,
+    crawl_mode: str = "balanced",
+    verify_ratio: float = 0.1,
+    result_filter_mode: str = RESULT_FILTER_TOP_PAGES,
 ) -> KeywordResult:
     _emit(progress, f"Processing {index}/{total}: {keyword}")
     started_at = time.perf_counter()
@@ -1804,78 +2224,30 @@ async def _crawl_one_open_search_keyword(
         http_timeout_s=open_search_http_timeout_s,
         candidate_limit=open_search_candidate_limit,
         candidate_timeout_s=candidate_extraction_timeout_s,
+        crawl_mode=crawl_mode,
+        verify_ratio=verify_ratio,
+        domain_repo=domain_repo,
+        result_filter_mode=result_filter_mode,
     )
 
-    _MAX_OUTLIER_ROUNDS = 2
-    for _round in range(1, _MAX_OUTLIER_ROUNDS + 1):
-        outliers = _detect_outlier_results(
-            kw_results,
-            outlier_low_ratio=outlier_low_ratio,
-            outlier_high_ratio=outlier_high_ratio,
-        )
-        if not outliers:
-            break
-
-        outlier_urls = {r.url for r in outliers}
-        already_seen = {_url_identity_key(r.url) for r in kw_results if r.url}
-        kept = [r for r in kw_results if r.url not in outlier_urls]
-        need = len(outliers)
-
-        _emit(
-            progress,
-            f"    Phát hiện {need} giá bất thường (round {_round}), tìm thay thế...",
-        )
-        logger.info(
-            "OUTLIER_REPLACE_START keyword=%s round=%d outlier_count=%d outlier_urls=%s",
-            keyword,
-            _round,
-            need,
-            list(outlier_urls),
-        )
-
-        replacements = await _search_with_quality_gate(
-            chain=chain,
-            keyword=keyword,
-            domain=None,
-            session=None,
-            browser=browser,
-            cloak=cloak,
-            progress=progress,
-            min_valid=need,
-            candidate_concurrency=max(1, candidate_concurrency),
-            allow_browser_fallback=True,
-            http_timeout_s=open_search_http_timeout_s,
-            candidate_limit=open_search_candidate_limit,
-            candidate_timeout_s=candidate_extraction_timeout_s,
-            exclude_urls=already_seen,
-        )
-
-        new_valid = [
-            r
-            for r in replacements
-            if _is_displayable_result(r) and _url_identity_key(r.url) not in already_seen
-        ]
-        logger.info(
-            "OUTLIER_REPLACE_DONE keyword=%s round=%d replacements_found=%d",
-            keyword,
-            _round,
-            len(new_valid),
-        )
-
-        kw_results = kept + new_valid
-        if not new_valid:
-            _emit(
-                progress,
-                f"    Không tìm được giá thay thế; loại {need} giá bất thường khỏi Summary.",
-            )
-            logger.info(
-                "OUTLIER_REPLACE_MISSING keyword=%s round=%d dropped=%d",
-                keyword,
-                _round,
-                need,
-            )
-            break
-
+    kw_results = await _replace_open_search_outliers(
+        keyword=keyword,
+        kw_results=kw_results,
+        chain=chain,
+        browser=browser,
+        cloak=cloak,
+        domain_repo=domain_repo,
+        progress=progress,
+        candidate_concurrency=max(1, candidate_concurrency),
+        open_search_candidate_limit=open_search_candidate_limit,
+        candidate_extraction_timeout_s=candidate_extraction_timeout_s,
+        open_search_http_timeout_s=open_search_http_timeout_s,
+        outlier_low_ratio=outlier_low_ratio,
+        outlier_high_ratio=outlier_high_ratio,
+        crawl_mode=crawl_mode,
+        verify_ratio=verify_ratio,
+        result_filter_mode=result_filter_mode,
+    )
     elapsed = time.perf_counter() - started_at
     kw_results = annotate_price_outliers(
         keyword,
@@ -1891,209 +2263,6 @@ async def _crawl_one_open_search_keyword(
     )
     _emit(progress, f"Wrote Excel row for: {keyword} ({elapsed:.1f}s)")
     return result
-
-
-# ------------------------------------------------------------------
-# URL scoring / filtering helpers
-# ------------------------------------------------------------------
-
-
-def remove_accents(text: str) -> str:
-    """Remove Vietnamese accents and convert to lowercase."""
-    decomposed = unicodedata.normalize("NFD", text)
-    ascii_text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
-    ascii_text = ascii_text.replace("\u0111", "d").replace("\u0110", "D")
-    return ascii_text.lower()
-
-
-def _rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
-    """Rank candidate URLs by product-likelihood, best first.
-
-    Filters out junk/accessory URLs and scores the rest by keyword
-    presence in the path slug.  Returns a *sorted* list (best → worst).
-    """
-    clean_urls = _filter_google_urls(keyword, urls)
-    if not clean_urls:
-        return []
-
-    keyword_norm = remove_accents(keyword)
-    kw_tokens = [t for t in keyword_norm.split() if t]
-    scored: list[tuple[int, str]] = []
-
-    for url in clean_urls:
-        try:
-            path = unquote(urlparse(url).path).lower()
-            path_norm = remove_accents(path)
-        except Exception:
-            scored.append((0, url))
-            continue
-
-        score = 0
-        # If all keyword tokens are in the path, give a base score
-        if all(token in path_norm for token in kw_tokens):
-            score += 50
-            slug = path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
-            # Prefer shorter, more specific slugs
-            score += max(0, 30 - len(slug))
-
-        scored.append((score, url))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [url for _, url in scored]
-
-
-def _rank_listing_candidate_urls(keyword: str, urls: list[str], domain: str) -> list[str]:
-    """Return provider URLs worth parsing as category/listing pages."""
-    from price_crawler.extractors.listing import _ACCESSORY_PATHS
-
-    norm_domain = domain.lower().removeprefix("www.")
-    kw_lower = keyword.lower().strip()
-    scored: list[tuple[int, str]] = []
-    seen: set[str] = set()
-
-    for url in urls:
-        if url in seen:
-            continue
-        seen.add(url)
-        try:
-            parsed = urlparse(url)
-            host = (parsed.hostname or "").lower().removeprefix("www.")
-            path = unquote(parsed.path).lower()
-            searchable_url = unquote(f"{host}{parsed.path}?{parsed.query}").lower()
-        except Exception:
-            logger.info("LISTING_FILTER_SKIP url=%s reason=parse_error keyword=%s", url, keyword)
-            continue
-
-        if host != norm_domain and not host.endswith(f".{norm_domain}"):
-            logger.info(
-                "LISTING_FILTER_SKIP url=%s reason=domain_mismatch keyword=%s",
-                url,
-                keyword,
-            )
-            continue
-        if _ACCESSORY_PATHS.search(path):
-            logger.info("LISTING_FILTER_SKIP url=%s reason=accessory keyword=%s", url, keyword)
-            continue
-        if _JUNK_PATH_PATTERNS.search(path):
-            logger.info("LISTING_FILTER_SKIP url=%s reason=junk_path keyword=%s", url, keyword)
-            continue
-
-        score = 0
-        if kw_lower and kw_lower in searchable_url:
-            score += 40
-        if any(token in path for token in ("may-in", "printer", "laser", "brother", "canon")):
-            score += 20
-        if parsed.query:
-            score += 5
-        scored.append((score, url))
-
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [url for _, url in scored]
-
-
-_JUNK_PATH_PATTERNS = re.compile(
-    r"/(blog|cong-nghe|tin-tuc|news|review|danh-gia|tu-van|huong-dan"
-    r"|c/|category|danh-muc|tags?|tu-khoa"
-    r"|tim-kiem|search|may-in\?page="
-    r"|gioi-thieu|about|lien-he|contact"
-    r"|chinh-sach|policy|dieu-khoan"
-    r"|faq|ho-tro|support|tuyen-dung|recruitment)",
-    re.IGNORECASE,
-)
-
-
-def _filter_google_urls(keyword: str, urls: list[str]) -> list[str]:
-    """Filter out junk URLs from Google results."""
-    from price_crawler.extractors.listing import _ACCESSORY_PATHS
-
-    filtered: list[str] = []
-
-    keyword_norm = remove_accents(keyword)
-    kw_tokens = [t for t in keyword_norm.split() if t]
-
-    for url in urls:
-        try:
-            parsed = urlparse(url)
-            path = unquote(parsed.path).lower()
-            searchable_url = unquote(f"{parsed.hostname or ''}{parsed.path}?{parsed.query}").lower()
-            searchable_url_norm = remove_accents(searchable_url)
-        except Exception:
-            logger.info("SEARCH_FILTER_SKIP url=%s reason=parse_error keyword=%s", url, keyword)
-            continue
-
-        if _JUNK_PATH_PATTERNS.search(path):
-            logger.info("SEARCH_FILTER_SKIP url=%s reason=junk_path keyword=%s", url, keyword)
-            continue
-
-        # Skip accessories (ink, toner, drum, etc.)
-        if _ACCESSORY_PATHS.search(path):
-            logger.info("SEARCH_FILTER_SKIP url=%s reason=accessory keyword=%s", url, keyword)
-            continue
-
-        # Check keyword presence and prevent model mismatch (e.g., m211d vs m211dw)
-        if kw_tokens:
-            has_all_tokens = True
-            is_mismatch = False
-
-            for token in kw_tokens:
-                if token not in searchable_url_norm:
-                    has_all_tokens = False
-                    break
-
-                # Strict model variant check: If a token contains numbers (like m211d),
-                # it should NOT be immediately followed by another letter/digit in the URL
-                # otherwise it's a different variant (like m211dw).
-                if any(c.isdigit() for c in token):
-                    # Find all occurrences of token in searchable_url_norm
-                    start = 0
-                    token_mismatched_everywhere = True
-                    while True:
-                        idx = searchable_url_norm.find(token, start)
-                        if idx == -1:
-                            break
-
-                        next_char_idx = idx + len(token)
-                        if next_char_idx < len(searchable_url_norm):
-                            next_char = searchable_url_norm[next_char_idx]
-                            # If followed by a-z or 0-9, it's a variant mismatch (e.g. m211d + w)
-                            if next_char.isalnum():
-                                start = next_char_idx
-                                continue  # this occurrence is a mismatch, try to find another
-
-                        # If we reach here, we found at least one occurrence that is NOT a mismatch
-                        token_mismatched_everywhere = False
-                        break
-
-                    if token_mismatched_everywhere:
-                        is_mismatch = True
-                        break
-
-            if not has_all_tokens:
-                logger.info(
-                    "SEARCH_FILTER_SKIP url=%s reason=keyword_not_in_url keyword=%s",
-                    url,
-                    keyword,
-                )
-                continue
-
-            if is_mismatch:
-                logger.info(
-                    "SEARCH_FILTER_SKIP url=%s reason=model_variant_mismatch keyword=%s",
-                    url,
-                    keyword,
-                )
-                continue
-
-        logger.info("SEARCH_FILTER_KEEP url=%s keyword=%s", url, keyword)
-        filtered.append(url)
-
-    logger.info(
-        "Google URL filter: %d/%d passed for '%s'",
-        len(filtered),
-        len(urls),
-        keyword,
-    )
-    return filtered
 
 
 def _emit(progress: ProgressCallback | None, message: str) -> None:

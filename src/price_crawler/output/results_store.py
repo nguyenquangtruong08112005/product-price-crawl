@@ -743,6 +743,13 @@ class CrawlResultStore:
                 evidence=str(item.get("evidence", "")),
                 confidence=float(item.get("confidence", 0.0) or 0.0),
                 warning=str(item.get("warning", "")),
+                source=str(item.get("source", "live")),
+                verified=bool(item.get("verified", False)),
+                extracted_at=str(item.get("extracted_at", "")),
+                verified_at=item.get("verified_at"),
+                serp_price=item.get("serp_price"),
+                product_page_price=item.get("product_page_price"),
+                price_delta_percent=item.get("price_delta_percent"),
             )
             for item in raw_results
             if isinstance(item, dict)
@@ -753,6 +760,7 @@ class CrawlResultStore:
             elapsed_seconds=row["elapsed_seconds"],
             completed_at=str(row["completed_at"] or ""),
         )
+
 
 
 def _matches_query(row: tuple[int, KeywordResult], query: ResultQuery) -> bool:

@@ -13,6 +13,8 @@ from price_crawler.core.config import (
     DEFAULT_OUTLIER_LOW_RATIO,
     load_config,
 )
+from price_crawler.core.input_parser import parse_keywords
+from price_crawler.core.license import load_license_state
 from price_crawler.core.logging_config import setup_logging
 from price_crawler.core.models import KeywordResult
 from price_crawler.core.paths import configure_playwright_browser_path
@@ -25,6 +27,8 @@ from price_crawler.ui.helpers import (
     WORKER_EVENT_ERROR,
     WORKER_EVENT_LOG,
     WORKER_EVENT_RESULT,
+    _crawl_mode_setting_from_label,
+    _result_filter_mode_setting_from_label,
     _settings_float,
     _settings_int,
     _speed_preset,
@@ -59,6 +63,17 @@ def _crawl_worker_process(
         setup_logging()
         configure_playwright_browser_path()
         logger.info("Starting crawl worker process. output_path=%s", output_path)
+        license_state = load_license_state()
+        keyword_count = len(parse_keywords(keywords))
+        if not license_state.can_run_keywords(keyword_count):
+            _safe_put_worker_event(
+                event_queue,
+                WORKER_EVENT_ERROR,
+                license_state.keyword_limit_message(keyword_count),
+                timeout=1.0,
+            )
+            _safe_put_worker_event(event_queue, WORKER_EVENT_DONE, None, timeout=1.0)
+            return
 
         # Load user settings from DB before building config
         saved_settings: dict[str, str] = {}
@@ -104,6 +119,12 @@ def _crawl_worker_process(
                 "open_search_keyword_concurrency",
                 DEFAULT_OPEN_SEARCH_KEYWORD_CONCURRENCY,
             ),
+            crawl_mode=_crawl_mode_setting_from_label(
+                saved_settings.get("crawl_mode", "balanced")
+            ),
+            result_filter_mode=_result_filter_mode_setting_from_label(
+                saved_settings.get("result_filter_mode", "top_pages")
+            ),
         )
 
         def progress(message: str) -> None:
@@ -128,6 +149,8 @@ def _crawl_worker_process(
             f"http_timeout={config.open_search_http_timeout_s}s, "
             f"outlier_low={config.outlier_low_ratio}, "
             f"outlier_high={config.outlier_high_ratio}, "
+            f"crawl_mode={config.crawl_mode}, "
+            f"result_filter_mode={config.result_filter_mode}, "
             f"keyword_concurrency={config.open_search_keyword_concurrency}"
         )
         asyncio.run(

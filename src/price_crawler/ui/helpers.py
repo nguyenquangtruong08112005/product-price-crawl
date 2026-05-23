@@ -18,6 +18,54 @@ LARGE_INPUT_KEYWORD_THRESHOLD = 100
 LARGE_INPUT_DOMAIN_REQUEST_THRESHOLD = 500
 KEYWORD_CONCURRENCY_AUTO_LABEL = "Tự động"
 KEYWORD_CONCURRENCY_VALUES = [KEYWORD_CONCURRENCY_AUTO_LABEL, "1", "2", "3", "4"]
+DEFAULT_CRAWL_MODE = "Cân bằng tốc độ và độ tin cậy"
+CRAWL_MODE_VALUES = [
+    "Ưu tiên chính xác",
+    DEFAULT_CRAWL_MODE,
+    "Tốc độ cao, ít truy cập website",
+]
+CRAWL_MODE_BY_LABEL = {
+    "Ưu tiên chính xác": "accuracy",
+    DEFAULT_CRAWL_MODE: "balanced",
+    "Tốc độ cao, ít truy cập website": "fast",
+}
+CRAWL_MODE_LABEL_BY_VALUE = {
+    value: label for label, value in CRAWL_MODE_BY_LABEL.items()
+}
+CRAWL_MODE_NOTES = {
+    "Ưu tiên chính xác": (
+        "Mở trang sản phẩm để kiểm tra, phù hợp khi cần chắc giá nhất."
+    ),
+    DEFAULT_CRAWL_MODE: (
+        "Mặc định: kiểm tra trang sản phẩm, chỉ dùng giá Google khi trang đích khó truy cập."
+    ),
+    "Tốc độ cao, ít truy cập website": (
+        "Nhanh hơn với batch lớn: có thể dùng giá Google, "
+        "kết quả sẽ được đánh dấu là chưa xác minh trực tiếp."
+    ),
+}
+DEFAULT_RESULT_FILTER_MODE = "Giữ top 5 trang đầu"
+RESULT_FILTER_MODE_VALUES = [
+    DEFAULT_RESULT_FILTER_MODE,
+    "Chỉ lấy trang có giá",
+]
+RESULT_FILTER_MODE_BY_LABEL = {
+    DEFAULT_RESULT_FILTER_MODE: "top_pages",
+    "Chỉ lấy trang có giá": "priced_only",
+}
+RESULT_FILTER_MODE_LABEL_BY_VALUE = {
+    value: label for label, value in RESULT_FILTER_MODE_BY_LABEL.items()
+}
+RESULT_FILTER_MODE_NOTES = {
+    DEFAULT_RESULT_FILTER_MODE: (
+        "Mặc định: ưu tiên 5 trang phù hợp theo thứ tự tìm kiếm; "
+        "trang Liên hệ hoặc Ngừng kinh doanh vẫn có thể hiện nếu đó là kết quả liên quan."
+    ),
+    "Chỉ lấy trang có giá": (
+        "Bỏ các trang Liên hệ hoặc Ngừng kinh doanh khỏi 5 kết quả chính "
+        "và tiếp tục thử trang kế tiếp để tìm giá số."
+    ),
+}
 CRAWL_SPEED_PRESETS = {
     "Ổn định": {
         "concurrency": 1,
@@ -113,6 +161,31 @@ def _settings_float(
 def _speed_preset(settings: dict[str, str]) -> dict[str, object]:
     name = settings.get("crawl_speed", DEFAULT_CRAWL_SPEED)
     return CRAWL_SPEED_PRESETS.get(name, CRAWL_SPEED_PRESETS[DEFAULT_CRAWL_SPEED])
+
+
+def _crawl_mode_label(setting: str | None) -> str:
+    return CRAWL_MODE_LABEL_BY_VALUE.get(str(setting or "").strip(), DEFAULT_CRAWL_MODE)
+
+
+def _crawl_mode_setting_from_label(label: str) -> str:
+    value = str(label or "").strip()
+    if value in CRAWL_MODE_LABEL_BY_VALUE:
+        return value
+    return CRAWL_MODE_BY_LABEL.get(value, "balanced")
+
+
+def _result_filter_mode_label(setting: str | None) -> str:
+    return RESULT_FILTER_MODE_LABEL_BY_VALUE.get(
+        str(setting or "").strip(),
+        DEFAULT_RESULT_FILTER_MODE,
+    )
+
+
+def _result_filter_mode_setting_from_label(label: str) -> str:
+    value = str(label or "").strip()
+    if value in RESULT_FILTER_MODE_LABEL_BY_VALUE:
+        return value
+    return RESULT_FILTER_MODE_BY_LABEL.get(value, "top_pages")
 
 
 def _keyword_concurrency_label(setting: str | None) -> str:

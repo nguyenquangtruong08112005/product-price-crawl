@@ -64,20 +64,36 @@ def url_identity_key(url: str | None) -> str:
 
 def rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
     """Rank candidate URLs by product-likelihood, best first."""
+    first_seen_idx: dict[str, int] = {}
+    for idx, url in enumerate(urls):
+        key = url_identity_key(url)
+        if key not in first_seen_idx:
+            first_seen_idx[key] = idx
+
     clean_urls = filter_search_urls(keyword, urls)
     if not clean_urls:
         return []
 
+    deduped_clean: list[str] = []
+    seen_keys: set[str] = set()
+    for url in clean_urls:
+        key = url_identity_key(url)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped_clean.append(url)
+
     keyword_norm = remove_accents(keyword)
     kw_tokens = [t for t in keyword_norm.split() if t]
-    scored: list[tuple[int, str]] = []
+    scored: list[tuple[int, int, str]] = []
 
-    for url in clean_urls:
+    for url in deduped_clean:
         try:
             path = unquote(urlparse(url).path).lower()
             path_norm = remove_accents(path)
         except Exception:
-            scored.append((0, url))
+            key = url_identity_key(url)
+            orig_idx = first_seen_idx.get(key, 99999)
+            scored.append((orig_idx, 0, url))
             continue
 
         score = 0
@@ -86,10 +102,13 @@ def rank_candidate_urls(keyword: str, urls: list[str]) -> list[str]:
             slug = path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
             score += max(0, 30 - len(slug))
 
-        scored.append((score, url))
+        key = url_identity_key(url)
+        orig_idx = first_seen_idx.get(key, 99999)
+        scored.append((orig_idx, score, url))
 
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [url for _, url in scored]
+    scored.sort(key=lambda x: (x[0], -x[1]))
+    return [url for _, _, url in scored]
+
 
 
 def rank_listing_candidate_urls(keyword: str, urls: list[str], domain: str) -> list[str]:

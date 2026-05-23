@@ -41,6 +41,7 @@ class ExcelWriter:
         *,
         max_results_per_keyword: int = MAX_EXCEL_RESULTS,
         summary_domains: list[str] | None = None,
+        license_notice: str = "",
     ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,6 +49,7 @@ class ExcelWriter:
         self.summary_domains = [
             domain.lower().removeprefix("www.") for domain in (summary_domains or []) if domain
         ][: self.max_results_per_keyword]
+        self.license_notice = license_notice.strip()
         self._max_cols = 0  # tracks widest row seen so far
         self._init_workbook()
 
@@ -64,6 +66,7 @@ class ExcelWriter:
         ws.title = "Summary"
         details = wb.create_sheet("Details")
         details.append(_build_details_headers())
+        _write_license_notice(wb, self.license_notice)
 
         initial_domains = self.summary_domains or [
             f"Domain {i}" for i in range(1, self._initial_cols + 1)
@@ -80,6 +83,7 @@ class ExcelWriter:
         details = wb["Details"] if "Details" in wb.sheetnames else wb.create_sheet("Details")
         if details.max_row == 1 and details["A1"].value is None:
             details.append(_build_details_headers())
+        _write_license_notice(wb, self.license_notice)
 
         domains = self.summary_domains or None
         summaries = summarize_keyword_result(
@@ -119,6 +123,7 @@ class ExcelWriter:
         ws.title = "Summary"
         details = wb.create_sheet("Details")
         details.append(_build_details_headers())
+        _write_license_notice(wb, self.license_notice)
 
         if self.summary_domains:
             summary_domains = self.summary_domains
@@ -195,6 +200,13 @@ def _build_details_headers() -> list[str]:
         "Evidence",
         "Confidence",
         "Warning",
+        "Nguồn",
+        "Xác minh",
+        "Thời gian bóc tách",
+        "Thời gian xác minh",
+        "Giá SERP",
+        "Giá Live",
+        "Chênh lệch (%)",
     ]
 
 
@@ -208,6 +220,22 @@ def _append_details_rows(ws: Worksheet, index: int, result: KeywordResult) -> No
             domain = "unknown"
         rank = per_domain_rank.get(domain, 0) + 1
         per_domain_rank[domain] = rank
+
+        xac_minh = "Đã xác minh" if item.verified else "Chưa xác minh"
+        serp_price_formatted = (
+            format_vnd(str(item.serp_price)) if item.serp_price is not None else ""
+        )
+        live_price_formatted = (
+            format_vnd(str(item.product_page_price))
+            if item.product_page_price is not None
+            else ""
+        )
+        delta_formatted = (
+            f"{item.price_delta_percent:.1f}%"
+            if item.price_delta_percent is not None
+            else ""
+        )
+
         ws.append(
             [
                 index,
@@ -219,17 +247,54 @@ def _append_details_rows(ws: Worksheet, index: int, result: KeywordResult) -> No
                 item.evidence,
                 item.confidence,
                 item.warning,
+                item.source,
+                xac_minh,
+                item.extracted_at,
+                item.verified_at or "",
+                serp_price_formatted,
+                live_price_formatted,
+                delta_formatted,
             ]
         )
 
 
 def _resize_details_columns(ws: Worksheet) -> None:
+    widths = {
+        1: 8,
+        2: 16,
+        3: 18,
+        4: 8,
+        5: 32,
+        6: 14,
+        7: 24,
+        8: 12,
+        9: 16,
+        10: 12,
+        11: 12,
+        12: 20,
+        13: 20,
+        14: 14,
+        15: 14,
+        16: 16,
+    }
     _autosize_columns(
         ws,
-        min_widths={1: 8, 2: 16, 3: 18, 4: 8, 5: 32, 6: 14},
-        max_widths={5: 84, 9: 48},
-        max_col=9,
+        min_widths=widths,
+        max_widths={5: 84, 7: 64, 9: 48},
+        max_col=16,
     )
+
+
+def _write_license_notice(wb: Workbook, notice: str) -> None:
+    if not notice:
+        return
+    sheet_name = "Ban quyen"
+    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.create_sheet(sheet_name)
+    ws["A1"] = "Thong tin ban quyen"
+    ws["A2"] = notice
+    ws["A3"] = "File nay duoc tao tu Product Price Crawler."
+    ws.column_dimensions["A"].width = 96
+
 
 
 def _autosize_columns(

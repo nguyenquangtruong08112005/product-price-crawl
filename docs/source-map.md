@@ -7,6 +7,8 @@ This document maps the current project structure and the main source flows.
 ```text
 app.py                  Desktop app entrypoint.
 AGENTS.md               Project rules for agent/dev work.
+LICENSE                 Proprietary all-rights-reserved license.
+RELEASE.md              Current release notes.
 README.md               Setup, run, and verification commands.
 pyproject.toml          Python package metadata and test/lint config.
 requirements.txt        Flat dependency list.
@@ -91,9 +93,13 @@ Open search mode:
 
 - `config.py`: loads `.env` into `AppConfig`; API search providers are
   developer-only and disabled unless explicit enable flags are set.
+- `app_identity.py`: app name, version, owner, copyright, and build channel.
 - `constants.py`: stable app constants such as browser defaults, timeouts,
   status strings, price thresholds, detection phrases, and HTTP headers.
 - `input_parser.py`: parses pasted keywords and optional domains.
+- `license.py`: public-safe trial/license helpers. It verifies signed
+  `license.json` files when a private secret is supplied outside the repo, and
+  otherwise keeps the app in limited trial mode.
 - `models.py`: shared result dataclasses and status constants.
 - `price_quality.py`: converts display prices to numeric VND, assigns evidence
   metadata, and flags cross-site outliers without deleting them.
@@ -122,11 +128,14 @@ Open search mode:
   settings parsing, export path defaults, large-batch warnings, file opening,
   and activity-message normalization.
 - `settings_dialog.py`: settings popup for open-search target count, candidate
-  limit, crawl speed, keyword concurrency, outlier thresholds, and Excel export
-  defaults.
+  limit, crawl speed, crawl price mode, result filtering (`top_pages` keeps the
+  current top-result behavior; `priced_only` excludes `Liên hệ` / `Ngừng KD`
+  from the main 5 slots), keyword concurrency, outlier thresholds, and Excel
+  export defaults.
 - `worker.py`: multiprocessing crawl worker entrypoint and safe queue event
   publishing. The UI imports this callable so the heavy crawl process stays out
-  of Tk's event loop.
+  of Tk's event loop. It also checks the trial keyword cap before starting the
+  crawl job.
 - `resources.py`: optional `psutil`-backed app/browser CPU and RAM monitor.
 
 ### `services/`
@@ -145,6 +154,14 @@ Open search mode:
   - In open-search mode, extracts candidates in batches sized to the number of
     still-missing valid prices. Once the target count is reached and outlier
     replacement does not need more results, later candidates are not started.
+  - Open-search price mode controls how Google SERP price hints are used:
+    `accuracy` always verifies on product pages, `balanced` verifies product
+    pages first and only falls back to SERP price when the page fails, and
+    `fast` can accept SERP price directly while sampling a configurable ratio
+    for product-page verification.
+  - CloakGoogle search is page-1-first by default. Even when the candidate cap
+    is higher than 10, it will use the first Google result page only unless the
+    advanced env `PRICE_CRAWLER_GOOGLE_SERP_PAGES` is explicitly raised.
   - Open-search keyword scheduling defaults to adaptive `auto`: `<=20` keywords
     can run up to 3 keywords concurrently, `21-30` can run up to 4, and larger
     batches stay at 1 keyword at a time. The settings UI/env can override this
@@ -153,7 +170,8 @@ Open search mode:
   - Saves keyword results incrementally to the SQLite results store; Excel is
     explicit user-triggered export only.
 - `quality.py`: shared result quality gate helpers: displayable-result checks,
-  numeric-price checks, rejection reasons, and visible failure rows.
+  numeric-price checks, status-only (`Liên hệ` / `Ngừng KD`) filtering,
+  rejection reasons, and visible failure rows.
 - `url_filter.py`: open-search URL identity, tracking-query de-duplication,
   junk/accessory URL filtering, and candidate/listing URL ranking.
 - `outliers.py`: open-search peer-median outlier detection used before
@@ -223,13 +241,14 @@ CloakGoogleProvider -> GoogleCSEProvider -> TavilyProvider -> DuckDuckGoProvider
 - `excel.py`: explicit export writer with `Summary` and `Details` sheets. The
   summary groups by domain; details keep every product candidate with evidence,
   confidence, and warning metadata. Column widths are auto-sized to current
-  sheet content within bounded maximums.
+  sheet content within bounded maximums. Trial/full exports can include a
+  visible `Ban quyen` notice sheet.
 - `results_store.py`: SQLite persistence for crawl runs and keyword results so
   the UI can reload the latest batch without writing Excel during crawl. It also
   stores desktop settings such as open-search target count, candidate cap, crawl
-  speed preset, keyword concurrency, and outlier thresholds. It exposes run
-  overview, domain coverage, and keyword price-spread queries for the UI
-  visualization popup.
+  speed preset, crawl price mode, keyword concurrency, and outlier thresholds.
+  It exposes run overview, domain coverage, and keyword price-spread queries for
+  the UI visualization popup.
 
 ## Runtime Configuration
 
@@ -244,6 +263,9 @@ PRICE_CRAWLER_MAX_RESULTS_PER_KEYWORD Excel export cap per keyword.
 PRICE_CRAWLER_OPEN_SEARCH_TARGET_RESULTS Required valid results in open-search mode.
 PRICE_CRAWLER_OPEN_SEARCH_CANDIDATE_LIMIT Candidate URLs inspected per provider.
 PRICE_CRAWLER_OPEN_SEARCH_KEYWORD_CONCURRENCY auto or manual 1-4 keyword workers.
+PRICE_CRAWLER_CRAWL_MODE     accuracy, balanced, or fast SERP price policy.
+PRICE_CRAWLER_VERIFY_RATIO   Fast-mode SERP price sample verification ratio.
+PRICE_CRAWLER_GOOGLE_SERP_PAGES Advanced CloakGoogle page cap, default 1.
 PRICE_CRAWLER_CANDIDATE_EXTRACTION_TIMEOUT_S Per-candidate extraction timeout.
 PRICE_CRAWLER_OPEN_SEARCH_HTTP_TIMEOUT_S Direct HTTP extraction timeout in open search.
 PRICE_CRAWLER_MAX_PRODUCTS_PER_DOMAIN_KEYWORD Listing product cap per domain/keyword.
@@ -252,6 +274,9 @@ GOOGLE_API_KEY                 Internal Google Custom Search API key.
 GOOGLE_CSE_CX                  Internal Google Custom Search engine id.
 PRICE_CRAWLER_ENABLE_TAVILY    Internal flag; false for customer handoff.
 TAVILY_API_KEYS                Internal comma/newline-separated Tavily keys.
+PRICE_CRAWLER_LICENSE_FILE     Optional path to signed license.json.
+PRICE_CRAWLER_LICENSE_SECRET   Private license verification secret for paid builds.
+PRICE_CRAWLER_TRIAL_MAX_KEYWORDS Trial keyword cap per run, default 10.
 ```
 
 Read directly by `src/price_crawler/browser/manager.py`:
